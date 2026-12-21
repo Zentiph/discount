@@ -1,1 +1,9 @@
+# rust
 /target
+
+# critical
+.env
+data/
+*.db
+*.db-wal
+*.db-shm
