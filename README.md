@@ -38,7 +38,7 @@ All data is kept in local databases on the host machine. Because nothing leaves 
 
 ## Building
 
-discount is written in Rust (edition 2024, with toolchain pinned to `1.85.0` in `rust-toolchain.toml`).
+discount is written in Rust (edition 2024, with toolchain pinned to `1.94.0` in `rust-toolchain.toml`).
 
 To build the binary, run:
 ```sh
