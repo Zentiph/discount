@@ -1,0 +1,15 @@
+# lang and formatting editions
+edition = "2024"
+style_edition = "2024"
+
+# line and width settings
+max_width = 80
+newline_style = "Unix"
+use_small_heuristics = "Default"
+
+# organization
+reorder_impl_items = true
+reorder_imports = true
+reorder_modules = true
+use_field_init_shorthand = true
+use_try_shorthand = true
