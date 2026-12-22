@@ -14,11 +14,11 @@ use tracing_subscriber::EnvFilter;
 ///
 /// # Fields
 ///
-/// - `token` (`String`) - The token of the Discord bot.
+/// - `discord_token` (`String`) - The token of the Discord bot.
 /// - `db_directory_path` (`Option<String>`) - The path to the directory where the bot's DBs are stored.
 #[derive(Debug, Deserialize)]
 struct Environment {
-    token: String,
+    discord_token: String,
     _db_directory_path: Option<String>,
 }
 
@@ -35,9 +35,9 @@ async fn main() -> anyhow::Result<()> {
     dotenv()?;
     let env = from_env::<Environment>()?;
 
-    let token = env.token;
+    let token = env.discord_token;
     if token.is_empty() {
-        error!("No token provided");
+        error!("No Discord token provided");
         exit(1);
     }
 
