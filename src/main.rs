@@ -19,7 +19,7 @@ use tracing_subscriber::EnvFilter;
 #[derive(Debug, Deserialize)]
 struct Environment {
     token: String,
-    db_directory_path: Option<String>,
+    _db_directory_path: Option<String>,
 }
 
 /// Runs the bot backend.

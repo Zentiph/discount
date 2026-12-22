@@ -34,8 +34,12 @@ impl EventHandler for Bot {
         );
     }
 
-    async fn interaction_create(&self, ctx: Context, interaction: Interaction) {
-        if let Interaction::Command(cmd) = interaction {
+    async fn interaction_create(
+        &self,
+        _ctx: Context,
+        interaction: Interaction,
+    ) {
+        if let Interaction::Command(_cmd) = interaction {
             // TODO: command handling
         } else {
             warn!("Received invalid interaction: {interaction:?}");
