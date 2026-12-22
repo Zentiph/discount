@@ -1,5 +1,5 @@
 [toolchain]
-channel = "1.85.0"
-components = ["rustfmt", "clippy"]
+channel = "1.94.0"
+components = ["rustfmt", "clippy", "rust-analyzer"]
 targets = ["wasm32-unknown-unknown", "aarch64-apple-darwin"]
 profile = "minimal"
