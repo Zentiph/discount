@@ -32,6 +32,9 @@ async fn main() -> anyhow::Result<()> {
     dotenv()?;
     let env = from_env::<Environment>()?;
 
+    // TODO: remove this once db_directory_path is used
+    let _temp_issue_avoidance = env.db_directory_path.clone();
+
     logging::config_logging(env.debug.unwrap_or(false), env.log_file.clone());
 
     info!("Environment: {env:?}");
