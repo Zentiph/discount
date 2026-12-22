@@ -2,46 +2,47 @@
 
 use std::process::exit;
 
-use discount::bot::Bot;
+use discount::{bot::Bot, logging};
 use dotenvy::dotenv;
 use envy::from_env;
+use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 use serenity::{Client, all::GatewayIntents};
-use tracing::error;
-use tracing_subscriber::EnvFilter;
+use tracing::{error, info};
 
 /// The environment variables needed for a discount-backed bot to run.
 ///
 /// # Fields
 ///
-/// - `discord_token` (`String`) - The token of the Discord bot.
-/// - `db_directory_path` (`Option<String>`) - The path to the directory where the bot's DBs are stored.
+/// - `discord_token` (`SecretString`) - The token of the Discord bot.
+/// - `debug` (`Option<bool>`) - Whether to run the bot in debug mode (for verbose logging).
+/// - `db_directory_path` (`Option<String>`) - An optional path to override the directory where the bot's DBs are stored.
+/// - `log_file_path` (`Option<String>`) - An optional path to write logs to.
 #[derive(Debug, Deserialize)]
 struct Environment {
-    discord_token: String,
-    _db_directory_path: Option<String>,
+    discord_token: SecretString,
+    debug: Option<bool>,
+    db_directory_path: Option<String>,
+    log_file: Option<String>,
 }
 
 /// Runs the bot backend.
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| EnvFilter::new("info")),
-        )
-        .init();
-
     dotenv()?;
     let env = from_env::<Environment>()?;
 
-    let token = env.discord_token;
+    logging::config_logging(env.debug.unwrap_or(false), env.log_file.clone());
+
+    info!("Environment: {env:?}");
+
+    let token = env.discord_token.expose_secret();
     if token.is_empty() {
         error!("No Discord token provided");
         exit(1);
     }
 
-    let mut client = Client::builder(&token, GatewayIntents::all())
+    let mut client = Client::builder(token, GatewayIntents::all())
         .event_handler(Bot {})
         .await
         .expect("Failed to create client");

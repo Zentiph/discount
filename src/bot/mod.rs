@@ -24,8 +24,6 @@ impl EventHandler for Bot {
             }
         }
 
-        // TODO: debug handler like FizzBuzz
-
         ctx.set_activity(Some(ActivityData::listening("your messages")));
 
         info!(
