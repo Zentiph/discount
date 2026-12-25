@@ -57,7 +57,10 @@ async fn main() -> anyhow::Result<()> {
             )
         })?;
 
-    logging::config_logging(global_cfg.log_level, global_cfg.log_file.clone());
+    let _log_guard = logging::config_logging(
+        global_cfg.log_level,
+        global_cfg.log_directory.as_deref(),
+    )?;
     info!("Environment: {env:?}"); // safe since token is a SecretString
     info!("Global config: {global_cfg:?}");
 

@@ -1,8 +1,13 @@
 //! Logging utilities.
 
-use std::fs::OpenOptions;
+use std::path::Path;
 
+use anyhow::Context;
 use tracing::{Level, info, level_filters::LevelFilter};
+use tracing_appender::{
+    non_blocking::WorkerGuard,
+    rolling::{RollingFileAppender, Rotation},
+};
 use tracing_subscriber::{
     Layer, fmt, layer::SubscriberExt, util::SubscriberInitExt,
 };
@@ -16,23 +21,34 @@ use tracing_subscriber::{
 /// # Arguments
 ///
 /// - `log_level` (`Level`) - The base log level.
-/// - `log_file` (`Option<String>`) - The file to write logs to, if any.
+/// - `log_directory` (`Option<&Path>`) - The file to write logs to, if any.
 ///
 /// # Panics
 ///
 /// Panics if the log file cannot be opened.
-pub fn config_logging(log_level: Level, log_file: Option<String>) {
+pub fn config_logging(
+    log_level: Level,
+    log_directory: Option<&Path>,
+) -> anyhow::Result<Option<WorkerGuard>> {
     let mut layers = vec![fmt::layer().boxed()];
+    let mut guard = None;
 
-    if let Some(existing_log_file) = log_file.clone() {
-        let file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(existing_log_file)
-            .expect("Failed to open log file");
+    if let Some(dir) = log_directory {
+        let appender = RollingFileAppender::builder()
+            .rotation(Rotation::DAILY)
+            .filename_prefix("discount")
+            .filename_suffix("log")
+            .max_log_files(7)
+            .build(dir)
+            .with_context(|| {
+                format!("Failed to open log file in '{}'", dir.display())
+            })?;
+        let (writer, worker_guard) = tracing_appender::non_blocking(appender);
+        guard = Some(worker_guard);
+
         layers.push(
             fmt::layer()
-                .with_writer(file)
+                .with_writer(writer)
                 .with_target(true)
                 .with_file(true)
                 .with_line_number(true)
@@ -45,5 +61,9 @@ pub fn config_logging(log_level: Level, log_file: Option<String>) {
         .with(LevelFilter::from_level(log_level))
         .with(layers)
         .init();
-    info!("Logging config: log_level={log_level}, log_file={log_file:?}");
+    info!(
+        "Logging config: log_level={log_level}, log_directory={log_directory:?}"
+    );
+
+    Ok(guard)
 }

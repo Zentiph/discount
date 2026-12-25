@@ -4,9 +4,9 @@
 # Where to store your collected data
 data_directory_path = "./data/"
 
-# The file to store the last/current run's logs in
+# The directory to store daily log files in (the newest 7 are kept)
 # (can be left out for no file logging)
-log_file = "./discount.log"
+log_directory = "./logs/"
 
 # The logging level to use
 # Trace = Extremely verbose, low priority info + above

@@ -1,5 +1,7 @@
 //! Global configuration.
 
+use std::path::PathBuf;
+
 use serde::{Deserialize, Serialize};
 use serde_with::{DisplayFromStr, serde_as};
 use tracing::Level;
@@ -12,7 +14,7 @@ use crate::config::guild_config::GuildConfig;
 ///
 /// - `data_directory_path` (`String`) - The directory where DBs are stored.
 /// - `default_guild_config` (`GuildConfig`) - The default config options to use for guilds.
-/// - `log_file` (`Option<String>`) - The file to write logs to, if any.
+/// - `log_directory` (`Option<PathBuf>`) - The directory to write logs in, if any.
 /// - `log_level` (`LevelFilter`) - The base log level.
 #[serde_as]
 #[derive(Serialize, Deserialize, Debug)]
@@ -22,7 +24,7 @@ pub struct GlobalConfig {
 
     pub default_guild_config: GuildConfig,
 
-    pub log_file: Option<String>,
+    pub log_directory: Option<PathBuf>,
     #[serde_as(as = "DisplayFromStr")]
     pub log_level: Level,
 }
@@ -32,7 +34,7 @@ impl Default for GlobalConfig {
         Self {
             data_directory_path: "./data/".to_string(),
             default_guild_config: GuildConfig::default(),
-            log_file: None,
+            log_directory: None,
             log_level: Level::INFO,
         }
     }

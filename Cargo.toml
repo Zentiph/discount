@@ -16,6 +16,7 @@ tokio = { version = "1.55.0",features = ["full"]}
 # config/serialization
 serde = { version = "1.0.2", features = ["derive"] }
 serde_json = "1.0.1"
+serde_with = "3.25.0"
 toml = "1.2.3"
 # time
 chrono = "0.4.46"
@@ -25,8 +26,8 @@ thiserror = "2.0.21"
 # logging
 tracing = "0.1.4"
 tracing-subscriber = { version = "0.3.20", features = ["env-filter"] }
+tracing-appender = "0.2.6"
 # env
 dotenvy = "0.15.7"
 envy = "0.4.2"
 secrecy = { version = "0.10.3", features = ["serde"] } # for token storage
-serde_with = "3.25.0"
