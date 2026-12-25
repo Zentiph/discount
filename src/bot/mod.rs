@@ -1,12 +1,12 @@
 //! Direct Discord API interactions, like events and commands.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use serenity::{
-    all::{ActivityData, Command, Context, EventHandler, Interaction, Ready},
+    all::{ActivityData, Context, EventHandler, Ready},
     async_trait,
 };
-use tracing::{error, info, warn};
+use tracing::info;
 
 use crate::AppState;
 
@@ -14,69 +14,23 @@ use crate::AppState;
 ///
 /// # Fields
 ///
-/// - `state` (`AppState`) - The global app state.
-/// - `setup_done` (`AtomicBool`) - Whether the bot's startup has been run.
+/// - `state` (`Arc<AppState>`) - The global app state.
 pub struct Bot {
-    pub state: AppState,
-    setup_done: AtomicBool,
-}
-
-impl Bot {
-    /// Initialize a bot with a global app state.
-    ///
-    /// # Arguments
-    ///
-    /// - `state` (`AppState`) - The app state.
-    ///
-    /// # Returns
-    ///
-    /// - `Self` - The initialized bot.
-    pub fn new(state: AppState) -> Self {
-        Self {
-            state,
-            setup_done: AtomicBool::new(false),
-        }
-    }
+    pub state: Arc<AppState>,
 }
 
 #[async_trait]
 impl EventHandler for Bot {
     async fn ready(&self, ctx: Context, ready: Ready) {
+        ctx.set_activity(Some(ActivityData::listening("your messages")));
         info!("Connected as {}", ready.user.name);
-
-        // this block only executes the first time ready() is called
-        if !self.setup_done.swap(true, Ordering::Relaxed) {
-            match (Command::set_global_commands(
-                &ctx.http,
-                vec![/* TODO: add commands */],
-            ))
-            .await
-            {
-                Ok(cmds) => info!("Registered {} commands", cmds.len()),
-                Err(e) => {
-                    error!("Failed to register commands: {e}");
-                }
-            }
-
-            ctx.set_activity(Some(ActivityData::listening("your messages")));
-        }
     }
 
-    async fn interaction_create(
-        &self,
-        _ctx: Context,
-        interaction: Interaction,
-    ) {
-        if let Interaction::Command(_cmd) = interaction {
-            // TODO: command handling
-        } else {
-            warn!(
-                "Received invalid interaction: {:?} ({})",
-                interaction.kind(),
-                interaction.id()
-            );
-        }
-    }
+    // async fn message(&self, _ctx: Context, msg: Message) {
+    //     if let Err(e) = scraper::ingest(&self.state, &msg).await {
+    //         error!("Failed to ingest message {}: {e:#}", msg.Id)
+    //     }
+    // }
 
     // TODO: eventually add commands such as /find, /top {metric}, etc. using the collected data
 }

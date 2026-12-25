@@ -72,10 +72,10 @@ async fn main() -> anyhow::Result<()> {
 
     let db_mgr = DbManager {};
 
-    let state = AppState {
-        global_config: Arc::new(global_cfg),
-        db_manager: Arc::new(db_mgr),
-    };
+    let state = Arc::new(AppState {
+        global_config: global_cfg,
+        db_manager: db_mgr,
+    });
 
     let mut client = Client::builder(
         token,
@@ -83,7 +83,7 @@ async fn main() -> anyhow::Result<()> {
             | GatewayIntents::GUILD_MESSAGES
             | GatewayIntents::MESSAGE_CONTENT,
     )
-    .event_handler(Bot::new(state))
+    .event_handler(Bot { state })
     .await
     .with_context(|| "Failed to create client")?;
 
