@@ -65,7 +65,7 @@ async fn main() -> anyhow::Result<()> {
     };
 
     let mut client = Client::builder(token, GatewayIntents::all())
-        .event_handler(Bot { state })
+        .event_handler(Bot::new(state))
         .await
         .with_context(|| "Failed to create client")?;
 

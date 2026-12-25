@@ -13,7 +13,7 @@ pub mod logging;
 ///
 /// - `global_config` (`Arc<GlobalConfig>`) - The global configuration.
 /// - `db_manager` (`Arc<DbManager>`) - The global database manager.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct AppState {
     pub global_config: Arc<GlobalConfig>,
     pub db_manager: Arc<DbManager>,

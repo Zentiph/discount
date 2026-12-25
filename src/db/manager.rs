@@ -1,5 +1,5 @@
 //! Database manager.
 
 // TODO:
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct DbManager {}
