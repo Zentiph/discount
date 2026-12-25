@@ -10,10 +10,7 @@ use dotenvy::dotenv;
 use envy::from_env;
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
-use serenity::{
-    Client,
-    all::{GatewayIntents, Http},
-};
+use serenity::{Client, all::GatewayIntents};
 use tracing::{error, info};
 
 const GLOBAL_CFG_FILENAME: &str = "discount.toml";
@@ -67,7 +64,8 @@ async fn main() -> anyhow::Result<()> {
         .expect("Failed to create client");
 
     if let Err(e) = client.start().await {
-        error!("Failed to start client: {e}")
+        error!("Failed to start client: {e}");
+        return Err(e.into());
     }
 
     Ok(())
