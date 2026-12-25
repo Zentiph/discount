@@ -1,6 +1,6 @@
 //! The entrypoint for a discount-backed bot.
 
-use std::{process::exit, sync::Arc};
+use std::sync::Arc;
 
 use anyhow::Context;
 use discount::{
@@ -67,7 +67,7 @@ async fn main() -> anyhow::Result<()> {
     let token = env.discord_token.expose_secret();
     if token.is_empty() {
         error!("No DISCORD_TOKEN environment variable");
-        exit(1);
+        anyhow::bail!("No DISCORD_TOKEN environment variable");
     }
 
     let db_mgr = DbManager {};
