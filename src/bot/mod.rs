@@ -49,7 +49,11 @@ impl EventHandler for Bot {
         if let Interaction::Command(_cmd) = interaction {
             // TODO: command handling
         } else {
-            warn!("Received invalid interaction: {interaction:?}");
+            warn!(
+                "Received invalid interaction: {:?} ({})",
+                interaction.kind(),
+                interaction.id()
+            );
         }
     }
 
