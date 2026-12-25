@@ -2,6 +2,7 @@
 
 use std::{process::exit, sync::Arc};
 
+use anyhow::Context;
 use discount::{
     AppState, bot::Bot, config::global_config::GlobalConfig,
     db::manager::DbManager, logging,
@@ -32,14 +33,15 @@ async fn main() -> anyhow::Result<()> {
     let env = from_env::<Environment>().expect("Could not parse .env file");
 
     let global_cfg_raw = std::fs::read_to_string(GLOBAL_CFG_FILENAME)
-        .unwrap_or_else(|_| {
-            panic!("Could not find global config file '{GLOBAL_CFG_FILENAME}'")
-        });
-    // TODO: better errors that explain exactly what's wrong in the TOML
+        .with_context(|| {
+            format!("Could not load global config file '{GLOBAL_CFG_FILENAME}'")
+        })?;
     let global_cfg = toml::from_str::<GlobalConfig>(&global_cfg_raw)
-        .unwrap_or_else(|_| {
-            panic!("Could not parse global config file '{GLOBAL_CFG_FILENAME}' (likely due to invalid formatting or values)")
-        });
+        .with_context(|| {
+            format!(
+                "Could not parse global config file '{GLOBAL_CFG_FILENAME}'"
+            )
+        })?;
 
     logging::config_logging(global_cfg.log_level, global_cfg.log_file.clone());
     info!("Environment: {env:?}"); // safe since token is a SecretString
