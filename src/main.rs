@@ -3,8 +3,8 @@
 use std::{process::exit, sync::Arc};
 
 use discount::{
-    bot::Bot, config::global_config::GlobalConfig, db::manager::DbManager,
-    logging,
+    AppState, bot::Bot, config::global_config::GlobalConfig,
+    db::manager::DbManager, logging,
 };
 use dotenvy::dotenv;
 use envy::from_env;
@@ -17,20 +17,6 @@ use serenity::{
 use tracing::{error, info};
 
 const GLOBAL_CFG_FILENAME: &str = "discount.toml";
-
-/// The global app state, which can be passed to handlers.
-///
-/// # Fields
-///
-/// - `global_config` (`Arc<GlobalConfig>`) - The global configuration.
-/// - `db_manager` (`Arc<DbManager>`) - The global database manager.
-/// - `http` (`Arc<Http>`) - The global HTTP client.
-#[derive(Clone)]
-struct AppState {
-    global_config: Arc<GlobalConfig>,
-    db_manager: Arc<DbManager>,
-    http: Arc<Http>,
-}
 
 /// The environment variables needed for a discount-backed bot to run.
 ///
@@ -70,16 +56,15 @@ async fn main() -> anyhow::Result<()> {
         exit(1);
     }
 
-    let mut client = Client::builder(token, GatewayIntents::all())
-        .event_handler(Bot {})
-        .await
-        .expect("Failed to create client");
-
-    let _app_state = AppState {
+    let state = AppState {
         global_config: Arc::new(global_cfg),
         db_manager: Arc::new(db_mgr),
-        http: Arc::clone(&client.http),
     };
+
+    let mut client = Client::builder(token, GatewayIntents::all())
+        .event_handler(Bot { state })
+        .await
+        .expect("Failed to create client");
 
     if let Err(e) = client.start().await {
         error!("Failed to start client: {e}")

@@ -6,8 +6,17 @@ use serenity::{
 };
 use tracing::{error, info, warn};
 
+use crate::AppState;
+
 /// The bot's core.
-pub struct Bot;
+///
+/// # Fields
+///
+/// - `state` (`AppState`) - The global app state.
+pub struct Bot {
+    pub state: AppState,
+}
+
 #[async_trait]
 impl EventHandler for Bot {
     async fn ready(&self, ctx: Context, ready: Ready) {
@@ -43,4 +52,6 @@ impl EventHandler for Bot {
             warn!("Received invalid interaction: {interaction:?}");
         }
     }
+
+    // TODO: eventually add commands such as /find, /top {metric}, etc. using the collected data
 }
