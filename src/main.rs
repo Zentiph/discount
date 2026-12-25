@@ -29,8 +29,12 @@ struct Environment {
 /// Runs the bot backend.
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    dotenv().expect("Could not find .env file");
-    let env = from_env::<Environment>().expect("Could not parse .env file");
+    // load .env file
+    // ignore load failures since variables may be set through docker/systemd
+    let _ = dotenv();
+
+    let env = from_env::<Environment>()
+        .with_context(|| "Could not parse environment")?;
 
     let global_cfg_raw = std::fs::read_to_string(GLOBAL_CFG_FILENAME)
         .with_context(|| {
@@ -47,13 +51,13 @@ async fn main() -> anyhow::Result<()> {
     info!("Environment: {env:?}"); // safe since token is a SecretString
     info!("Global config: {global_cfg:?}");
 
-    let db_mgr = DbManager {};
-
     let token = env.discord_token.expose_secret();
     if token.is_empty() {
-        error!("No Discord token provided");
+        error!("No DISCORD_TOKEN environment variable");
         exit(1);
     }
+
+    let db_mgr = DbManager {};
 
     let state = AppState {
         global_config: Arc::new(global_cfg),
@@ -63,7 +67,7 @@ async fn main() -> anyhow::Result<()> {
     let mut client = Client::builder(token, GatewayIntents::all())
         .event_handler(Bot { state })
         .await
-        .expect("Failed to create client");
+        .with_context(|| "Failed to create client")?;
 
     if let Err(e) = client.start().await {
         error!("Failed to start client: {e}");
