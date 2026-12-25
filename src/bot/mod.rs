@@ -1,4 +1,4 @@
-//! Module for most of the direct Discord API interactions, like events and commands.
+//! Direct Discord API interactions, like events and commands.
 
 use serenity::{
     all::{ActivityData, Command, Context, EventHandler, Interaction, Ready},
