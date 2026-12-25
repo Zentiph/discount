@@ -7,6 +7,10 @@ use tracing_subscriber::{
     Layer, fmt, layer::SubscriberExt, util::SubscriberInitExt,
 };
 
+// TODO: per-guild logging that logs to a .log in the data/ folder next to the
+//       related DB file, so one guild's errors don't ruin/muddy other jobs
+//       or logs
+
 /// Configures logging options.
 ///
 /// # Arguments
