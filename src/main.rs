@@ -12,6 +12,7 @@ use envy::from_env;
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 use serenity::{Client, all::GatewayIntents};
+use tokio::signal;
 use tracing::{error, info};
 
 const GLOBAL_CFG_FILENAME: &str = "discount.toml";
@@ -27,6 +28,15 @@ struct Environment {
 }
 
 /// Runs the bot backend.
+///
+/// # Returns
+///
+/// - `anyhow::Result<()>` - The result of running the bot.
+///
+/// # Errors
+///
+/// Any potential error that occurs from running the bot, which are propagated
+/// and displayed on program crash.
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     // load .env file
@@ -68,6 +78,13 @@ async fn main() -> anyhow::Result<()> {
         .event_handler(Bot::new(state))
         .await
         .with_context(|| "Failed to create client")?;
+
+    let shard_manager = client.shard_manager.clone();
+    tokio::spawn(async move {
+        signal::ctrl_c().await.expect("Failed to listen for CTRL+C");
+        info!("Shutting down shards...");
+        shard_manager.shutdown_all().await;
+    });
 
     if let Err(e) = client.start().await {
         error!("Failed to start client: {e}");
