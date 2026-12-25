@@ -77,10 +77,15 @@ async fn main() -> anyhow::Result<()> {
         db_manager: Arc::new(db_mgr),
     };
 
-    let mut client = Client::builder(token, GatewayIntents::all())
-        .event_handler(Bot::new(state))
-        .await
-        .with_context(|| "Failed to create client")?;
+    let mut client = Client::builder(
+        token,
+        GatewayIntents::GUILDS
+            | GatewayIntents::GUILD_MESSAGES
+            | GatewayIntents::MESSAGE_CONTENT,
+    )
+    .event_handler(Bot::new(state))
+    .await
+    .with_context(|| "Failed to create client")?;
 
     let shard_manager = client.shard_manager.clone();
     tokio::spawn(async move {
