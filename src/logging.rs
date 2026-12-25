@@ -1,60 +1,23 @@
 //! Logging utilities.
 
-use std::{env, fs::OpenOptions};
+use std::fs::OpenOptions;
 
-use tracing::{info, level_filters::LevelFilter};
+use tracing::{Level, info, level_filters::LevelFilter};
 use tracing_subscriber::{
-    EnvFilter, Layer, fmt, layer::SubscriberExt, util::SubscriberInitExt,
+    Layer, fmt, layer::SubscriberExt, util::SubscriberInitExt,
 };
-
-/// Builds the log filter.
-///
-/// If debug is off, the log level is `RUST_LOG`.
-/// Otherwise, the log level is at least as verbose as `debug`, or `RUST_LOG` if that would make it more verbose.
-///
-/// # Arguments
-///
-/// - `debug` (`bool`) - Whether the bot is being run in debug mode.
-///
-/// # Returns
-///
-/// - `EnvFilter` - The log filter.
-fn build_filter(debug: bool) -> EnvFilter {
-    let rust_log = env::var("RUST_LOG").unwrap_or_default();
-    let filter = EnvFilter::builder()
-        .with_default_directive(LevelFilter::INFO.into())
-        .parse_lossy(&rust_log);
-
-    if !debug {
-        return filter;
-    };
-
-    // the global level is a bare directive like "trace" (no `target=`)
-    // if there are several, the last one wins
-    let global = rust_log
-        .split(",")
-        .filter_map(|d| d.trim().parse::<LevelFilter>().ok())
-        .last();
-
-    // in tracing, more verbose levels compare greater: TRACE > DEBUG > INFO
-    if global.is_none_or(|lvl| lvl < LevelFilter::DEBUG) {
-        filter.add_directive(LevelFilter::DEBUG.into())
-    } else {
-        filter
-    }
-}
 
 /// Configures logging options.
 ///
 /// # Arguments
 ///
-/// - `debug` (`bool`) - Whether the bot is being run in debug mode.
-/// - `log_file` (`Option<&str>`) - The file to write logs to, if any.
+/// - `log_level` (`Level`) - The base log level.
+/// - `log_file` (`Option<String>`) - The file to write logs to, if any.
 ///
 /// # Panics
 ///
 /// Panics if the log file cannot be opened.
-pub fn config_logging(debug_on: bool, log_file: Option<String>) {
+pub fn config_logging(log_level: Level, log_file: Option<String>) {
     let mut layers = vec![fmt::layer().boxed()];
 
     if let Some(existing_log_file) = log_file.clone() {
@@ -75,8 +38,8 @@ pub fn config_logging(debug_on: bool, log_file: Option<String>) {
     }
 
     tracing_subscriber::registry()
-        .with(build_filter(debug_on))
+        .with(LevelFilter::from_level(log_level))
         .with(layers)
         .init();
-    info!("Logging config: debug={debug_on}, log_file={log_file:?}");
+    info!("Logging config: log_level={log_level}, log_file={log_file:?}");
 }

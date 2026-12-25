@@ -1,0 +1,21 @@
+# NOTE: This is a base global config to display what settings are available.
+#       You may want to change some of these values depending on your use case.
+
+# Where to store your collected data
+data_directory_path = "./data/"
+
+# The file to store the last/current run's logs in
+# (can be left out for no file logging)
+log_file = "./discount.log"
+
+# The logging level to use
+# Trace = Extremely verbose, low priority info + above
+# Debug = Lower priority info + above
+# Info = Useful information + above (default)
+# Warn = Hazardous information + above
+# Error = Very serious errors
+log_level = "Info"
+
+# The default settings to use for guilds when a
+# per-guild setting is not specified for a guild
+[default_guild_config]
