@@ -16,7 +16,7 @@ use crate::config::guild_config::GuildConfig;
 /// - `log_level` (`LevelFilter`) - The base log level.
 #[serde_as]
 #[derive(Serialize, Deserialize, Debug)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct GlobalConfig {
     pub data_directory_path: String,
 
