@@ -11,7 +11,7 @@ use dotenvy::dotenv;
 use envy::from_env;
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
-use serenity::{Client, all::GatewayIntents};
+use serenity::{Client, all::GatewayIntents, model::error};
 use tokio::signal;
 use tracing::{error, info};
 
@@ -80,12 +80,8 @@ fn parse_config() -> anyhow::Result<GlobalConfig> {
     })
 }
 
-/// Listens for shutdown signals and runs the given action on shutdown.
-///
-/// # Arguments
-///
-/// - `on_shutdown` (`impl AsyncFnOnce(`) - The action to run on shutdown.
-async fn shutdown_listener(on_shutdown: impl AsyncFnOnce()) {
+/// Listens for shutdown signals and gracefully terminates if one is given.
+async fn shutdown_signal() {
     let ctrl_c = async {
         signal::ctrl_c()
             .await
@@ -104,8 +100,8 @@ async fn shutdown_listener(on_shutdown: impl AsyncFnOnce()) {
     let terminate = std::future::pending();
 
     tokio::select! {
-        _ = ctrl_c => on_shutdown().await,
-        _ = terminate => on_shutdown().await
+        _ = ctrl_c => {},
+        _ = terminate => {}
     }
 }
 
@@ -154,21 +150,19 @@ async fn main() -> anyhow::Result<()> {
     .await
     .with_context(|| "Failed to create client")?;
 
-    let shard_manager = client.shard_manager.clone();
-    let signal_handle = tokio::spawn(async move {
-        shutdown_listener(|| async {
+    let shard_manager = Arc::clone(&client.shard_manager);
+    tokio::select! {
+        result = client.start() => {
+            if let Err(e) = result {
+                error!("Client error on start: {e}");
+                return Err(e.into());
+            }
+        }
+        () = shutdown_signal() => {
             info!("Shutting down gracefully...");
-            shard_manager.shutdown_all().await
-        })
-        .await;
-    });
-
-    if let Err(e) = client.start().await {
-        error!("Failed to start client: {e}");
-        return Err(e.into());
+            shard_manager.shutdown_all().await;
+        }
     }
-
-    let _ = signal_handle.await;
 
     Ok(())
 }
