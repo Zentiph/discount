@@ -67,10 +67,20 @@ fn load_env() -> anyhow::Result<Environment> {
 /// * Inability to read/load the config file.
 /// * Inability to parse the config file.
 fn parse_config() -> anyhow::Result<GlobalConfig> {
-    let global_cfg_raw = std::fs::read_to_string(GLOBAL_CFG_FILENAME)
-        .with_context(|| {
-            format!("Could not load global config file '{GLOBAL_CFG_FILENAME}'")
-        })?;
+    let global_cfg_raw = match std::fs::read_to_string(GLOBAL_CFG_FILENAME) {
+        Ok(raw) => raw,
+        // config file is optional, so fall back to defaults
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            return Ok(GlobalConfig::default());
+        }
+        Err(err) => {
+            return Err(err).with_context(|| {
+                format!(
+                    "Could not load global config file '{GLOBAL_CFG_FILENAME}'"
+                )
+            });
+        }
+    };
     toml::from_str::<GlobalConfig>(&global_cfg_raw).with_context(|| {
         format!("Could not parse global config file '{GLOBAL_CFG_FILENAME}'")
     })
