@@ -16,16 +16,20 @@ use tracing_subscriber::{
 //       related DB file, so one guild's errors don't ruin/muddy other jobs
 //       or logs
 
-/// Configures logging options.
+/// Configures the global logging options.
 ///
 /// # Arguments
 ///
-/// - `log_level` (`Level`) - The base log level.
-/// - `log_directory` (`Option<&Path>`) - The file to write logs to, if any.
+/// - `log_level` (`Level`) - The minimum logging level to use for `discount` logs.
+/// - `log_directory` (`Option<&Path>`) - The directory to write log files to.
 ///
-/// # Panics
+/// # Returns
 ///
-/// Panics if the log file cannot be opened.
+/// - `anyhow::Result<Option<WorkerGuard>>` - The result of configuring the logging options. If `Ok(Some)`, the WorkerGuard should be kept alive to ensure non-blocking writing works properly.
+///
+/// # Errors
+///
+/// * Inability to open a log file.
 pub fn config_logging(
     log_level: Level,
     log_directory: Option<&Path>,

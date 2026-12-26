@@ -28,7 +28,7 @@ impl EventHandler for Bot {
 
     // async fn message(&self, _ctx: Context, msg: Message) {
     //     if let Err(e) = scraper::ingest(&self.state, &msg).await {
-    //         error!("Failed to ingest message {}: {e:#}", msg.Id)
+    //         error!("Failed to ingest message {}: {e:#}", msg.id)
     //     }
     // }
 
