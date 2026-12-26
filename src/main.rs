@@ -63,7 +63,6 @@ fn load_env() -> anyhow::Result<Environment> {
 ///
 /// # Errors
 ///
-/// * Inability to locate the config file.
 /// * Inability to read/load the config file.
 /// * Inability to parse the config file.
 fn parse_config() -> anyhow::Result<GlobalConfig> {
