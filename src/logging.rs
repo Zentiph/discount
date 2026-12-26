@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use anyhow::Context;
-use tracing::{Level, info, level_filters::LevelFilter};
+use tracing::{Level, debug, level_filters::LevelFilter};
 use tracing_appender::{
     non_blocking::WorkerGuard,
     rolling::{RollingFileAppender, Rotation},
@@ -65,7 +65,7 @@ pub fn config_logging(
         .with(LevelFilter::from_level(log_level))
         .with(layers)
         .init();
-    info!(
+    debug!(
         "Logging config: log_level={log_level}, log_directory={log_directory:?}"
     );
 

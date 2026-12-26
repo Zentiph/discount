@@ -12,15 +12,15 @@ use crate::config::guild_config::GuildConfig;
 ///
 /// # Fields
 ///
-/// - `data_directory_path` (`String`) - The directory where DBs are stored.
+/// - `data_directory_path` (`PathBuf`) - The directory where DBs are stored.
 /// - `default_guild_config` (`GuildConfig`) - The default config options to use for guilds.
 /// - `log_directory` (`Option<PathBuf>`) - The directory to write logs in, if any.
-/// - `log_level` (`LevelFilter`) - The base log level.
+/// - `log_level` (`Level`) - The base log level.
 #[serde_as]
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(default, deny_unknown_fields)]
 pub struct GlobalConfig {
-    pub data_directory_path: String,
+    pub data_directory_path: PathBuf,
 
     pub default_guild_config: GuildConfig,
 
@@ -32,7 +32,7 @@ pub struct GlobalConfig {
 impl Default for GlobalConfig {
     fn default() -> Self {
         Self {
-            data_directory_path: "./data/".to_string(),
+            data_directory_path: "./data/".into(),
             default_guild_config: GuildConfig::default(),
             log_directory: None,
             log_level: Level::INFO,

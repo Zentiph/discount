@@ -11,9 +11,9 @@ use dotenvy::dotenv;
 use envy::from_env;
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
-use serenity::{Client, all::GatewayIntents, model::error};
+use serenity::{Client, all::GatewayIntents};
 use tokio::signal;
-use tracing::{error, info};
+use tracing::{debug, error, info};
 
 const GLOBAL_CFG_FILENAME: &str = "discount.toml";
 
@@ -35,7 +35,7 @@ struct Environment {
 ///
 /// # Errors
 ///
-/// * IO errors when reading `.env``, if it exists.
+/// * IO errors when reading `.env`, if it exists.
 /// * A malformed `.env`.
 /// * Inability to parse any environment variables.
 fn load_env() -> anyhow::Result<Environment> {
@@ -124,8 +124,8 @@ async fn main() -> anyhow::Result<()> {
         global_cfg.log_level,
         global_cfg.log_directory.as_deref(),
     )?;
-    info!("Environment: {env:?}"); // safe since token is a SecretString
-    info!("Global config: {global_cfg:?}");
+    debug!("Environment: {env:?}"); // safe since token is a SecretString
+    debug!("Global config: {global_cfg:?}");
 
     let token = env.discord_token.expose_secret();
     if token.is_empty() {
