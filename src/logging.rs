@@ -3,13 +3,13 @@
 use std::path::Path;
 
 use anyhow::Context;
-use tracing::{Level, debug, level_filters::LevelFilter};
+use tracing::{Level, debug};
 use tracing_appender::{
     non_blocking::WorkerGuard,
     rolling::{RollingFileAppender, Rotation},
 };
 use tracing_subscriber::{
-    Layer, fmt, layer::SubscriberExt, util::SubscriberInitExt,
+    EnvFilter, Layer, fmt, layer::SubscriberExt, util::SubscriberInitExt,
 };
 
 // TODO: per-guild logging that logs to a .log in the data/ folder next to the
@@ -62,7 +62,8 @@ pub fn config_logging(
     }
 
     tracing_subscriber::registry()
-        .with(LevelFilter::from_level(log_level))
+        // set all other crate levels to warn; use log_level just for discount
+        .with(EnvFilter::new(format!("warn,discount={log_level}")))
         .with(layers)
         .init();
     debug!(

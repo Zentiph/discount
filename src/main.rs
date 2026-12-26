@@ -44,15 +44,11 @@ fn load_env() -> anyhow::Result<Environment> {
         // ignore load failures since variables
         // may be set through docker/systemd
         Err(dotenvy::Error::Io(err)) if err.kind() == ErrorKind::NotFound => {}
-        Err(dotenvy::Error::LineParse(line, index)) => {
-            anyhow::bail!(
-                "Malformed .env file at index: {}: {}...",
-                index,
-                line.split("=").next().unwrap_or("")
-            );
+        Err(dotenvy::Error::LineParse(_, index)) => {
+            anyhow::bail!("Malformed .env file at index {}", index,);
         }
         Err(err) => {
-            return Err(anyhow::anyhow!("Failed to read .env file: {}", err));
+            anyhow::bail!("Failed to read .env file: {}", err);
         }
     }
 
