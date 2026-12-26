@@ -56,13 +56,13 @@ To be able to run the program successfully, you'll need to:
    * Ensure a `DISCORD_TOKEN` environment variable exists (either through docker/systemd or a .env file) so the backend can log in as your bot.
    * Check [.env.example](.env.example) to see what variables should/can be set.
 3. (OPTIONAL) Set up your config
-   * The program reads from a `discount.toml` file in the same directory. See the existing [discount.toml](discount.toml) in the project root for an example.
+   * The program reads from a `discount.toml` file in the same directory it's ran from. See the existing [discount.toml](discount.toml) in the project root for an example.
 
 ## Running
 
 Simply run the built binary from above:
 ```sh
-discount  # or discount.exe
+./target/release/discount  # or discount.exe
 ```
 
 Or run it through cargo:

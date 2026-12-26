@@ -85,12 +85,12 @@ fn parse_config() -> anyhow::Result<GlobalConfig> {
     })
 }
 
-/// Listens for shutdown signals and gracefully terminates if one is given.
+/// Waits for a shutdown signal (Ctrl+C or SIGTERM).
 async fn shutdown_signal() {
     let ctrl_c = async {
         signal::ctrl_c()
             .await
-            .expect("Failed to install CTRL+C handler");
+            .expect("Failed to install Ctrl+C handler");
     };
 
     #[cfg(unix)]
