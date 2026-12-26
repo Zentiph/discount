@@ -222,10 +222,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5431821880927e54cba8ee9780c01a498b96e7ae3e8fc9916bdd85c073c1e8cb"
 dependencies = [
  "iana-time-zone",
- "js-sys",
  "num-traits",
  "serde",
- "wasm-bindgen",
  "windows-link 0.2.1",
 ]
 
@@ -435,16 +433,13 @@ name = "discount"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "chrono",
  "dotenvy",
  "envy",
  "secrecy 0.10.3",
  "serde",
- "serde_json",
  "serde_with",
  "serenity",
  "sqlx",
- "thiserror 2.0.24",
  "tokio",
  "toml",
  "tracing",
