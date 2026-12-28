@@ -9,6 +9,7 @@ use discount::{
 };
 use dotenvy::dotenv;
 use envy::from_env;
+use regex::Regex;
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 use serenity::{Client, all::GatewayIntents};
@@ -80,7 +81,12 @@ fn parse_config() -> anyhow::Result<GlobalConfig> {
             });
         }
     };
-    toml::from_str::<GlobalConfig>(&global_cfg_raw).with_context(|| {
+
+    // wrap unquoted 17-20 digit numbers (Discord snowflakes) in quotes
+    let re = Regex::new(r"(?m)(^|[\s\[,=])(\d{17,20})($|[\s\],#])")?;
+    let global_cfg_quoted = re.replace_all(&global_cfg_raw, r#"$1"$2"$3"#);
+
+    toml::from_str::<GlobalConfig>(&global_cfg_quoted).with_context(|| {
         format!("Could not parse global config file '{GLOBAL_CFG_FILENAME}'")
     })
 }
