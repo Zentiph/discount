@@ -2,6 +2,6 @@
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Serialize, Deserialize, Default, Debug)]
+#[derive(Serialize, Deserialize, Default, PartialEq, Eq, Debug)]
 #[serde(default, deny_unknown_fields)]
 pub struct GuildConfig {}
