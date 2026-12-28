@@ -1,57 +1,172 @@
 //! The entrypoint for a discount-backed bot.
 
-use std::process::exit;
+use std::{io::ErrorKind, sync::Arc};
 
-use discount::{bot::Bot, logging};
+use anyhow::Context;
+use discount::{
+    AppState, bot::Bot, config::global_config::GlobalConfig,
+    db::manager::DbManager, logging,
+};
 use dotenvy::dotenv;
 use envy::from_env;
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 use serenity::{Client, all::GatewayIntents};
-use tracing::{error, info};
+use tokio::signal;
+use tracing::{debug, error, info};
+
+const GLOBAL_CFG_FILENAME: &str = "discount.toml";
 
 /// The environment variables needed for a discount-backed bot to run.
 ///
 /// # Fields
 ///
 /// - `discord_token` (`SecretString`) - The token of the Discord bot.
-/// - `debug` (`Option<bool>`) - Whether to run the bot in debug mode (for verbose logging).
-/// - `db_directory_path` (`Option<String>`) - An optional path to override the directory where the bot's DBs are stored.
-/// - `log_file_path` (`Option<String>`) - An optional path to write logs to.
 #[derive(Debug, Deserialize)]
 struct Environment {
     discord_token: SecretString,
-    debug: Option<bool>,
-    db_directory_path: Option<String>,
-    log_file: Option<String>,
+}
+
+/// Load the environment from .env and environment variables.
+///
+/// # Returns
+///
+/// - `anyhow::Result<Environment>` - The result of loading the environment.
+///
+/// # Errors
+///
+/// * IO errors when reading `.env`, if it exists.
+/// * A malformed `.env`.
+/// * Inability to parse any environment variables.
+fn load_env() -> anyhow::Result<Environment> {
+    match dotenv() {
+        Ok(_) => {}
+        // ignore load failures since variables
+        // may be set through docker/systemd
+        Err(dotenvy::Error::Io(err)) if err.kind() == ErrorKind::NotFound => {}
+        Err(dotenvy::Error::LineParse(_, index)) => {
+            anyhow::bail!("Malformed .env file at index {}", index,);
+        }
+        Err(err) => {
+            anyhow::bail!("Failed to read .env file: {}", err);
+        }
+    }
+
+    from_env::<Environment>().with_context(|| "Could not parse environment")
+}
+
+/// Parse the global config.
+///
+/// # Returns
+///
+/// - `anyhow::Result<GlobalConfig>` - The result of parsing.
+///
+/// # Errors
+///
+/// * Inability to read/load the config file.
+/// * Inability to parse the config file.
+fn parse_config() -> anyhow::Result<GlobalConfig> {
+    let global_cfg_raw = match std::fs::read_to_string(GLOBAL_CFG_FILENAME) {
+        Ok(raw) => raw,
+        // config file is optional, so fall back to defaults
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            return Ok(GlobalConfig::default());
+        }
+        Err(err) => {
+            return Err(err).with_context(|| {
+                format!(
+                    "Could not load global config file '{GLOBAL_CFG_FILENAME}'"
+                )
+            });
+        }
+    };
+    toml::from_str::<GlobalConfig>(&global_cfg_raw).with_context(|| {
+        format!("Could not parse global config file '{GLOBAL_CFG_FILENAME}'")
+    })
+}
+
+/// Waits for a shutdown signal (Ctrl+C or SIGTERM).
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        signal::ctrl_c()
+            .await
+            .expect("Failed to install Ctrl+C handler");
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        signal::unix::signal(signal::unix::SignalKind::terminate())
+            .expect("Failed to install SIGTERM handler")
+            .recv()
+            .await;
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending();
+
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {}
+    }
 }
 
 /// Runs the bot backend.
+///
+/// # Returns
+///
+/// - `anyhow::Result<()>` - The result of running the bot.
+///
+/// # Errors
+///
+/// Any potential error that occurs from running the bot, which are propagated
+/// and displayed on program crash.
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    dotenv()?;
-    let env = from_env::<Environment>()?;
+    let env = load_env()?;
+    let global_cfg = parse_config()?;
 
-    // TODO: remove this once db_directory_path is used
-    let _temp_issue_avoidance = env.db_directory_path.clone();
-
-    logging::config_logging(env.debug.unwrap_or(false), env.log_file.clone());
-
-    info!("Environment: {env:?}");
+    let _log_guard = logging::config_logging(
+        global_cfg.log_level,
+        global_cfg.log_directory.as_deref(),
+    )?;
+    debug!("Environment: {env:?}"); // safe since token is a SecretString
+    debug!("Global config: {global_cfg:?}");
 
     let token = env.discord_token.expose_secret();
     if token.is_empty() {
-        error!("No Discord token provided");
-        exit(1);
+        error!("No DISCORD_TOKEN environment variable");
+        anyhow::bail!("No DISCORD_TOKEN environment variable");
     }
 
-    let mut client = Client::builder(token, GatewayIntents::all())
-        .event_handler(Bot {})
-        .await
-        .expect("Failed to create client");
+    let db_mgr = DbManager {};
 
-    if let Err(e) = client.start().await {
-        error!("Failed to start client: {e}")
+    let state = Arc::new(AppState {
+        global_config: global_cfg,
+        db_manager: db_mgr,
+    });
+
+    let mut client = Client::builder(
+        token,
+        GatewayIntents::GUILDS
+            | GatewayIntents::GUILD_MESSAGES
+            | GatewayIntents::MESSAGE_CONTENT,
+    )
+    .event_handler(Bot { state })
+    .await
+    .with_context(|| "Failed to create client")?;
+
+    let shard_manager = Arc::clone(&client.shard_manager);
+    tokio::select! {
+        result = client.start() => {
+            if let Err(e) = result {
+                error!("Client error on start: {e}");
+                return Err(e.into());
+            }
+        }
+        () = shutdown_signal() => {
+            info!("Shutting down gracefully...");
+            shard_manager.shutdown_all().await;
+        }
     }
 
     Ok(())

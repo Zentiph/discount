@@ -1,46 +1,36 @@
-//! Module for most of the direct Discord API interactions, like events and commands.
+//! Direct Discord API interactions, like events and commands.
+
+use std::sync::Arc;
 
 use serenity::{
-    all::{ActivityData, Command, Context, EventHandler, Interaction, Ready},
+    all::{ActivityData, Context, EventHandler, Ready},
     async_trait,
 };
-use tracing::{error, info, warn};
+use tracing::info;
+
+use crate::AppState;
 
 /// The bot's core.
-pub struct Bot;
+///
+/// # Fields
+///
+/// - `state` (`Arc<AppState>`) - The global app state.
+pub struct Bot {
+    pub state: Arc<AppState>,
+}
+
 #[async_trait]
 impl EventHandler for Bot {
     async fn ready(&self, ctx: Context, ready: Ready) {
-        match (Command::set_global_commands(
-            &ctx.http,
-            vec![/* TODO: add commands */],
-        ))
-        .await
-        {
-            Ok(cmds) => info!("Registered {} commands", cmds.len()),
-            Err(e) => {
-                error!("Failed to register commands: {e}");
-                return;
-            }
-        }
-
         ctx.set_activity(Some(ActivityData::listening("your messages")));
-
-        info!(
-            "Logged in as {} and commands have been synced",
-            ready.user.name
-        );
+        info!("Connected as {}", ready.user.name);
     }
 
-    async fn interaction_create(
-        &self,
-        _ctx: Context,
-        interaction: Interaction,
-    ) {
-        if let Interaction::Command(_cmd) = interaction {
-            // TODO: command handling
-        } else {
-            warn!("Received invalid interaction: {interaction:?}");
-        }
-    }
+    // async fn message(&self, _ctx: Context, msg: Message) {
+    //     if let Err(e) = scraper::ingest(&self.state, &msg).await {
+    //         error!("Failed to ingest message {}: {e:#}", msg.id)
+    //     }
+    // }
+
+    // TODO: eventually add commands such as /find, /top {metric}, etc. using the collected data
 }
