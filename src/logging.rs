@@ -1,71 +1,58 @@
 //! Logging utilities.
 
-use std::{env, fs::OpenOptions};
+use std::path::Path;
 
-use tracing::{info, level_filters::LevelFilter};
+use anyhow::Context;
+use tracing::{Level, debug};
+use tracing_appender::{
+    non_blocking::WorkerGuard,
+    rolling::{RollingFileAppender, Rotation},
+};
 use tracing_subscriber::{
     EnvFilter, Layer, fmt, layer::SubscriberExt, util::SubscriberInitExt,
 };
 
-/// Builds the log filter.
-///
-/// If debug is off, the log level is `RUST_LOG`.
-/// Otherwise, the log level is at least as verbose as `debug`, or `RUST_LOG` if that would make it more verbose.
+// TODO: per-guild logging that logs to a .log in the data/ folder next to the
+//       related DB file, so one guild's errors don't ruin/muddy other jobs
+//       or logs
+
+/// Configures the global logging options.
 ///
 /// # Arguments
 ///
-/// - `debug` (`bool`) - Whether the bot is being run in debug mode.
+/// - `log_level` (`Level`) - The minimum logging level to use for `discount` logs.
+/// - `log_directory` (`Option<&Path>`) - The directory to write log files to.
 ///
 /// # Returns
 ///
-/// - `EnvFilter` - The log filter.
-fn build_filter(debug: bool) -> EnvFilter {
-    let rust_log = env::var("RUST_LOG").unwrap_or_default();
-    let filter = EnvFilter::builder()
-        .with_default_directive(LevelFilter::INFO.into())
-        .parse_lossy(&rust_log);
-
-    if !debug {
-        return filter;
-    };
-
-    // the global level is a bare directive like "trace" (no `target=`)
-    // if there are several, the last one wins
-    let global = rust_log
-        .split(",")
-        .filter_map(|d| d.trim().parse::<LevelFilter>().ok())
-        .last();
-
-    // in tracing, more verbose levels compare greater: TRACE > DEBUG > INFO
-    if global.is_none_or(|lvl| lvl < LevelFilter::DEBUG) {
-        filter.add_directive(LevelFilter::DEBUG.into())
-    } else {
-        filter
-    }
-}
-
-/// Configures logging options.
+/// - `anyhow::Result<Option<WorkerGuard>>` - The result of configuring the logging options. If `Ok(Some)`, the WorkerGuard should be kept alive to ensure non-blocking writing works properly.
 ///
-/// # Arguments
+/// # Errors
 ///
-/// - `debug` (`bool`) - Whether the bot is being run in debug mode.
-/// - `log_file` (`Option<&str>`) - The file to write logs to, if any.
-///
-/// # Panics
-///
-/// Panics if the log file cannot be opened.
-pub fn config_logging(debug_on: bool, log_file: Option<String>) {
+/// * Inability to open a log file.
+pub fn config_logging(
+    log_level: Level,
+    log_directory: Option<&Path>,
+) -> anyhow::Result<Option<WorkerGuard>> {
     let mut layers = vec![fmt::layer().boxed()];
+    let mut guard = None;
 
-    if let Some(existing_log_file) = log_file.clone() {
-        let file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(existing_log_file)
-            .expect("Failed to open log file");
+    if let Some(dir) = log_directory {
+        let appender = RollingFileAppender::builder()
+            .rotation(Rotation::DAILY)
+            .filename_prefix("discount")
+            .filename_suffix("log")
+            .max_log_files(7)
+            .build(dir)
+            .with_context(|| {
+                format!("Failed to open log file in '{}'", dir.display())
+            })?;
+        let (writer, worker_guard) = tracing_appender::non_blocking(appender);
+        guard = Some(worker_guard);
+
         layers.push(
             fmt::layer()
-                .with_writer(file)
+                .with_writer(writer)
                 .with_target(true)
                 .with_file(true)
                 .with_line_number(true)
@@ -75,8 +62,13 @@ pub fn config_logging(debug_on: bool, log_file: Option<String>) {
     }
 
     tracing_subscriber::registry()
-        .with(build_filter(debug_on))
+        // set all other crate levels to warn; use log_level just for discount
+        .with(EnvFilter::new(format!("warn,discount={log_level}")))
         .with(layers)
         .init();
-    info!("Logging config: debug={debug_on}, log_file={log_file:?}");
+    debug!(
+        "Logging config: log_level={log_level}, log_directory={log_directory:?}"
+    );
+
+    Ok(guard)
 }
