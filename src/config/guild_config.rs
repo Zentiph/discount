@@ -2,8 +2,71 @@
 
 use std::collections::HashSet;
 
+use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use serenity::all::{ChannelId, RoleId, UserId};
+use thiserror::Error;
+
+/// An error that may occur from creating/using `TimeRange`s.
+///
+/// # Variants
+///
+/// - `EndBeforeStart(DateTime<Utc>, DateTime<Utc>)` - A specified end date is sooner than a specified start date.
+#[derive(Debug, Error)]
+pub enum TimeRangeError {
+    #[error("End date cannot be sooner than start date (start: {0}; end: {1})")]
+    EndBeforeStart(DateTime<Utc>, DateTime<Utc>),
+}
+
+/// A range of time to look for data in.
+///
+/// # Fields
+///
+/// - `name` (`String`) - The name of the time span.
+/// - `start` (`Option<DateTime<Utc>>`) - The start of the span (or `None` for no limit).
+/// - `end` (`Option<DateTime<Utc>>`) - The end of the span (or `None` for no limit).
+#[derive(Serialize, Deserialize, PartialEq, Eq, Debug)]
+pub struct TimeRange {
+    name: String,
+
+    #[serde(default)]
+    start: Option<DateTime<Utc>>,
+
+    #[serde(default)]
+    end: Option<DateTime<Utc>>,
+}
+
+impl TimeRange {
+    /// Create a new `TimeRange`.
+    ///
+    /// # Arguments
+    ///
+    /// - `name` (`String`) - The name to describe the range.
+    /// - `start` (`Option<DateTime<Utc>>`) - The start date, or `None` for no limit.
+    /// - `end` (`Option<DateTime<Utc>>`) - The end date, or `None` for no limit.
+    ///
+    /// # Returns
+    ///
+    /// - `Result<Self, TimeRangeError>` - The the result of creating the `TimeRange`.
+    ///
+    /// # Errors
+    ///
+    /// * If the end date is sooner than the start date.
+    fn new(
+        // TODO: make serde go through new()
+        name: String,
+        start: Option<DateTime<Utc>>,
+        end: Option<DateTime<Utc>>,
+    ) -> Result<Self, TimeRangeError> {
+        if let Some(start_time) = start
+            && let Some(end_time) = end
+            && (end_time - start_time) < TimeDelta::zero()
+        {
+            return Err(TimeRangeError::EndBeforeStart(start_time, end_time));
+        }
+        Ok(Self { name, start, end })
+    }
+}
 
 /// A filter mode for guild data.
 ///
@@ -17,6 +80,18 @@ pub enum FilterMode {
     Whitelist,
 }
 
+/// A ruleset for a guild.
+///
+/// Contains IDs of various items of interest. These items will either be
+/// ignored or sought out, based on a `GuildConfig`'s `FilterMode`.
+///
+/// # Fields
+///
+/// - `users` (`HashSet<UserId>`) - A set of user IDs to track.
+/// - `roles` (`HashSet<RoleId>`) - A set of role IDs to track.
+/// - `channels` (`HashSet<ChannelId>`) - A set of channel IDs to track.
+/// - `categories` (`HashSet<ChannelId>`) - A set of category IDs to track.
+/// - `threads` (`HashSet<ChannelId>`) - A set of thread IDs to track.
 #[derive(Serialize, Deserialize, Default, PartialEq, Eq, Debug)]
 #[serde(default)]
 pub struct RuleSet {
@@ -41,18 +116,22 @@ pub struct RuleSet {
 pub struct GuildConfig {
     pub enabled: bool,
 
-    // TODO: TimeRange
-    // pub time_ranges: Vec<TimeRange>,
+    pub time_ranges: Vec<TimeRange>,
     pub filter_mode: FilterMode,
-    pub rules: RuleSet,
+    // save separate rulesets for blacklist and whitelist so swapping doesn't
+    // lose config options
+    pub blacklist: RuleSet,
+    pub whitelist: RuleSet,
 }
 
 impl Default for GuildConfig {
     fn default() -> Self {
         Self {
             enabled: false,
+            time_ranges: Vec::default(),
             filter_mode: FilterMode::Blacklist,
-            rules: RuleSet::default(),
+            blacklist: RuleSet::default(),
+            whitelist: RuleSet::default(),
         }
     }
 }
