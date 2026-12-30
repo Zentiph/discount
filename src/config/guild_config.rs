@@ -68,7 +68,7 @@ pub struct RuleSet {
 /// - `ignore_sticker_only_messages` (`bool`) - Whether to include sticker only messages.
 /// - `ignore_prefixed_messages` (`bool`) - Whether to include prefixed messages (useful for ignoring bot commands, like "!command").
 /// - `minimum_message_length` (`u64`) - The minimum message length necessary to log a message.
-#[derive(Serialize, Deserialize, Default, PartialEq, Eq, Debug)]
+#[derive(Serialize, Deserialize, PartialEq, Eq, Debug)]
 #[serde(default)]
 pub struct FilterConfig {
     pub include_bots: bool,
@@ -87,6 +87,195 @@ pub struct FilterConfig {
 
     pub minimum_message_length: u64,
 }
+impl Default for FilterConfig {
+    /// Creates a default `FilterConfig`.
+    ///
+    /// Field defaults:
+    /// * include_bots: false
+    /// * include_webhooks: false
+    /// * include_system_messages: false
+    /// * include_threads: true
+    /// * include_forum_posts: true
+    /// * include_voice_channels: true
+    /// * include_stage_channels: true
+    /// * include_announcement_channels: true
+    /// * include_nsfw_channels: true
+    /// * ignore_attachment_only_messages: true
+    /// * ignore_sticker_only_messages: true
+    /// * ignore_prefixed_messages: true
+    /// * minimum_message_length: 0
+    ///
+    /// # Returns
+    ///
+    /// - `Self` - The default for a `FilterConfig`.
+    fn default() -> Self {
+        Self {
+            include_bots: false,
+            include_webhooks: false,
+            include_system_messages: false,
+            include_threads: true,
+            include_forum_posts: true,
+            include_voice_channels: true,
+            include_stage_channels: true,
+            include_announcement_channels: true,
+            include_nsfw_channels: true,
+            ignore_attachment_only_messages: true,
+            ignore_sticker_only_messages: true,
+            ignore_prefixed_messages: true,
+            minimum_message_length: 0,
+        }
+    }
+}
+
+// determines what data fields to save per guild. always saved: message ID, channel, author, timestamp
+/// A configuration of what data fields to save per guild.
+///
+/// Message ID, channel, author, and timestamp are always saved.
+///
+/// # Fields
+///
+/// - `include_content` (`bool`) - Whether to include the message's content.
+/// - `include_character_count` (`bool`) - Whether to include the character count of the message.
+/// - `include_word_count` (`bool`) - Whether to include the word count of the message.
+/// - `include_attachment_count` (`bool`) - Whether to include the number of attachments on the message.
+/// - `include_attachment_metadata` (`bool`) - Whether to include the metadata of the message's attachments (type, size).
+/// - `include_embed_count` (`bool`) - Whether to include the number of embeds on the message.
+/// - `include_sticker_count` (`bool`) - Whether to include the number of stickers on the message.
+/// - `include_mention_count` (`bool`) - Whether to include the number of mentions on the message.
+/// - `include_reactions` (`bool`) - Whether to include the reactions on the message.
+/// - `include_reply_to_id` (`bool`) - Whether to include the ID of the replied-to message.
+/// - `include_thread_info` (`bool`) - Whether to include information about the thread the message was sent in.
+/// - `include_forum_info` (`bool`) - Whether to include information about the forum the message was sent in.
+/// - `include_edited` (`bool`) - Whether to include if the message was edited.
+#[derive(Serialize, Deserialize, PartialEq, Eq, Debug)]
+#[serde(default)]
+pub struct FieldConfig {
+    pub include_content: bool,
+    pub include_character_count: bool,
+    pub include_word_count: bool,
+    pub include_attachment_count: bool,
+    pub include_attachment_metadata: bool,
+    pub include_embed_count: bool,
+    pub include_sticker_count: bool,
+    pub include_mention_count: bool,
+    pub include_reactions: bool,
+    pub include_reply_to_id: bool,
+    pub include_thread_info: bool,
+    pub include_forum_info: bool,
+    pub include_edited: bool,
+}
+impl FieldConfig {
+    /// Creates a minimal `FieldConfig`.
+    ///
+    /// Field presets:
+    /// * include_content: false
+    /// * include_character_count: false
+    /// * include_word_count: true
+    /// * include_attachment_count: true
+    /// * include_attachment_metadata: false
+    /// * include_embed_count: true
+    /// * include_sticker_count: true
+    /// * include_mention_count: false
+    /// * include_reactions: true
+    /// * include_reply_to_id: false
+    /// * include_thread_info: false
+    /// * include_forum_info: false
+    /// * include_edited: false
+    ///
+    /// # Returns
+    ///
+    /// - `Self` - The minimal default for a `FieldConfig`.
+    pub fn minimal() -> Self {
+        Self {
+            include_content: false,
+            include_character_count: false,
+            include_word_count: true,
+            include_attachment_count: true,
+            include_attachment_metadata: false,
+            include_embed_count: true,
+            include_sticker_count: true,
+            include_mention_count: false,
+            include_reactions: true,
+            include_reply_to_id: false,
+            include_thread_info: false,
+            include_forum_info: false,
+            include_edited: false,
+        }
+    }
+
+    /// Creates a standard `FieldConfig`.
+    ///
+    /// Field presets:
+    /// * include_content: false
+    /// * include_character_count: true
+    /// * include_word_count: true
+    /// * include_attachment_count: true
+    /// * include_attachment_metadata: true
+    /// * include_embed_count: true
+    /// * include_sticker_count: true
+    /// * include_mention_count: true
+    /// * include_reactions: true
+    /// * include_reply_to_id: true
+    /// * include_thread_info: false
+    /// * include_forum_info: false
+    /// * include_edited: true
+    ///
+    /// # Returns
+    ///
+    /// - `Self` - The standard default for a `FieldConfig`.
+    pub fn standard() -> Self {
+        Self {
+            include_content: false,
+            include_character_count: true,
+            include_word_count: true,
+            include_attachment_count: true,
+            include_attachment_metadata: true,
+            include_embed_count: true,
+            include_sticker_count: true,
+            include_mention_count: true,
+            include_reactions: true,
+            include_reply_to_id: true,
+            include_thread_info: false,
+            include_forum_info: false,
+            include_edited: true,
+        }
+    }
+
+    /// Creates a `FieldConfig` with everything enabled.
+    ///
+    /// # Returns
+    ///
+    /// - `Self` - A `FieldConfig` with all fields enabled.
+    pub fn everything() -> Self {
+        Self {
+            include_content: true,
+            include_character_count: true,
+            include_word_count: true,
+            include_attachment_count: true,
+            include_attachment_metadata: true,
+            include_embed_count: true,
+            include_sticker_count: true,
+            include_mention_count: true,
+            include_reactions: true,
+            include_reply_to_id: true,
+            include_thread_info: true,
+            include_forum_info: true,
+            include_edited: true,
+        }
+    }
+}
+impl Default for FieldConfig {
+    /// Creates a default `FieldConfig`.
+    ///
+    /// This is the same as `FieldConfig::standard()`.
+    ///
+    /// # Returns
+    ///
+    /// - `Self` - The default for a `FieldConfig`.
+    fn default() -> Self {
+        Self::standard()
+    }
+}
 
 #[derive(Serialize, Deserialize, PartialEq, Eq, Debug)]
 #[serde(default, deny_unknown_fields)]
@@ -103,6 +292,7 @@ pub struct GuildConfig {
     pub whitelist: RuleSet,
 
     pub filters: FilterConfig,
+    pub fields: FieldConfig,
 }
 impl Default for GuildConfig {
     fn default() -> Self {
@@ -114,6 +304,7 @@ impl Default for GuildConfig {
             blacklist: Default::default(),
             whitelist: Default::default(),
             filters: Default::default(),
+            fields: Default::default(),
         }
     }
 }
