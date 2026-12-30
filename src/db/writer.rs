@@ -7,7 +7,7 @@ use std::{
 };
 
 use chrono::{DateTime, Utc};
-use serenity::all::{GuildId, MessageId};
+use serenity::all::{GuildId, MessageId, UserId};
 use sqlx::{SqliteConnection, SqlitePool};
 use tokio::{
     sync::mpsc,
@@ -19,9 +19,10 @@ use tracing::{debug, error, warn};
 use crate::db::{
     manager::DbManager,
     messages::{
-        MessageFields, MessageRow, OnDuplicate, store_message, to_db_id,
-        update_message,
+        MessageFields, MessageRow, OnDuplicate, ReactorRow, store_message,
+        store_reactor, to_db_id, update_message,
     },
+    names::{ChannelRow, UserRow, store_channel, store_guild},
 };
 
 /// The most changes to write at once.
@@ -42,9 +43,11 @@ const QUEUE_SIZE: usize = 1000;
 /// - `Insert` - Store a new message.
 /// - `Edit` - Update the collected fields of a message.
 /// - `Delete` - Mark messages as deleted.
-/// - `AddReaction` - Count one more of a reaction.
-/// - `RemoveReaction` - Count one less of a reaction.
+/// - `AddReaction` - Count one more of a reaction, and store who added it if `user` is set.
+/// - `RemoveReaction` - Count one less of a reaction, and forget that `user` added it.
 /// - `ClearReactions` - Remove all reactions with an emoji, or every reaction if it's `None`.
+/// - `Channels` - Store channels, or update them.
+/// - `Guild` - Update the guild's name and icon.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum WriteOp {
     Insert(Box<MessageRow>),
@@ -60,14 +63,21 @@ pub enum WriteOp {
         id: MessageId,
         emoji: String,
         name: Option<String>,
+        user: Option<Box<UserRow>>,
     },
     RemoveReaction {
         id: MessageId,
         emoji: String,
+        user: Option<UserId>,
     },
     ClearReactions {
         id: MessageId,
         emoji: Option<String>,
+    },
+    Channels(Vec<ChannelRow>),
+    Guild {
+        name: String,
+        icon: Option<String>,
     },
 }
 impl WriteOp {
@@ -92,7 +102,12 @@ impl WriteOp {
                     .await?;
                 }
             }
-            Self::AddReaction { id, emoji, name } => {
+            Self::AddReaction {
+                id,
+                emoji,
+                name,
+                user,
+            } => {
                 sqlx::query(
                     "INSERT INTO message_reactions
                         (message_id, emoji, emoji_name, count)
@@ -103,10 +118,17 @@ impl WriteOp {
                 .bind(emoji)
                 .bind(name.as_deref())
                 .bind(to_db_id(*id))
-                .execute(conn)
+                .execute(&mut *conn)
                 .await?;
+                if let Some(user) = user {
+                    let reactor = ReactorRow {
+                        emoji: emoji.clone(),
+                        user: (**user).clone(),
+                    };
+                    store_reactor(conn, *id, &reactor).await?;
+                }
             }
-            Self::RemoveReaction { id, emoji } => {
+            Self::RemoveReaction { id, emoji, user } => {
                 for sql in [
                     "UPDATE message_reactions SET count = count - 1
                     WHERE message_id = ? AND emoji = ?",
@@ -119,16 +141,37 @@ impl WriteOp {
                         .execute(&mut *conn)
                         .await?;
                 }
-            }
-            Self::ClearReactions { id, emoji } => {
                 sqlx::query(
-                    "DELETE FROM message_reactions
-                    WHERE message_id = ?1 AND (?2 IS NULL OR emoji = ?2)",
+                    "DELETE FROM message_reactors
+                    WHERE message_id = ? AND emoji = ? AND user_id = ?",
                 )
                 .bind(to_db_id(*id))
-                .bind(emoji.as_deref())
+                .bind(emoji)
+                .bind(user.map(to_db_id))
                 .execute(conn)
                 .await?;
+            }
+            Self::ClearReactions { id, emoji } => {
+                for sql in [
+                    "DELETE FROM message_reactions
+                    WHERE message_id = ?1 AND (?2 IS NULL OR emoji = ?2)",
+                    "DELETE FROM message_reactors
+                    WHERE message_id = ?1 AND (?2 IS NULL OR emoji = ?2)",
+                ] {
+                    sqlx::query(sql)
+                        .bind(to_db_id(*id))
+                        .bind(emoji.as_deref())
+                        .execute(&mut *conn)
+                        .await?;
+                }
+            }
+            Self::Channels(channels) => {
+                for channel in channels {
+                    store_channel(conn, channel).await?;
+                }
+            }
+            Self::Guild { name, icon } => {
+                store_guild(conn, name, icon.as_deref()).await?;
             }
         }
         Ok(())
@@ -282,7 +325,7 @@ async fn write_batch(pool: &SqlitePool, ops: &[WriteOp]) -> sqlx::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use serenity::all::{ChannelId, UserId};
+    use serenity::all::ChannelId;
     use tempfile::{TempDir, tempdir};
 
     use super::*;
@@ -297,11 +340,22 @@ mod tests {
         (dir, db, writers)
     }
 
+    fn user(id: u64) -> UserRow {
+        UserRow {
+            id: UserId::new(id),
+            username: "someone".into(),
+            global_name: None,
+            is_bot: false,
+            avatar: None,
+            member: None,
+        }
+    }
+
     fn insert(id: u64) -> WriteOp {
         WriteOp::Insert(Box::new(MessageRow {
             id: MessageId::new(id),
             channel_id: ChannelId::new(2),
-            author_id: UserId::new(3),
+            author: user(3),
             created_at: DateTime::UNIX_EPOCH,
             kind: 0,
             is_bot: false,
@@ -458,10 +512,12 @@ mod tests {
             id: id(message),
             emoji: emoji.into(),
             name: None,
+            user: None,
         };
         let remove = |message, emoji: &str| WriteOp::RemoveReaction {
             id: id(message),
             emoji: emoji.into(),
+            user: None,
         };
         let clear = |message, emoji: Option<&str>| WriteOp::ClearReactions {
             id: id(message),
@@ -492,5 +548,53 @@ mod tests {
         )
         .await;
         assert_eq!(rows, [(1, "a".into(), 2), (2, "b".into(), 1)]);
+    }
+
+    #[tokio::test]
+    async fn reactors_are_tracked() {
+        let id = MessageId::new;
+        let add = |message, emoji: &str, by| WriteOp::AddReaction {
+            id: id(message),
+            emoji: emoji.into(),
+            name: None,
+            user: Some(Box::new(user(by))),
+        };
+        let remove = |message, emoji: &str, by| WriteOp::RemoveReaction {
+            id: id(message),
+            emoji: emoji.into(),
+            user: Some(UserId::new(by)),
+        };
+        let clear = |message, emoji: Option<&str>| WriteOp::ClearReactions {
+            id: id(message),
+            emoji: emoji.map(Into::into),
+        };
+        let rows: Vec<(i64, String, i64)> = after(
+            vec![
+                insert(1),
+                add(1, "a", 10),
+                add(1, "a", 11),
+                add(1, "b", 10),
+                remove(1, "a", 10),
+                add(99, "a", 10), // not stored
+                insert(2),
+                add(2, "a", 10),
+                add(2, "b", 10),
+                clear(2, Some("a")),
+                insert(3),
+                add(3, "a", 10),
+                clear(3, None),
+            ],
+            "SELECT message_id, emoji, user_id FROM message_reactors
+            ORDER BY message_id, emoji",
+        )
+        .await;
+        assert_eq!(
+            rows,
+            [
+                (1, "a".into(), 11),
+                (1, "b".into(), 10),
+                (2, "b".into(), 10)
+            ]
+        );
     }
 }

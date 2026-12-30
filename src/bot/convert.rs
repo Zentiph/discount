@@ -3,10 +3,14 @@
 use std::collections::HashMap;
 
 use serenity::all::{
-    ChannelId, ChannelType, GuildChannel, Message, MessageType,
+    ChannelId, ChannelType, GuildChannel, Member, Message, MessageType,
+    PartialMember, User,
 };
 
-use crate::filters::{AuthorKind, ChannelKind, Location, MessageInfo};
+use crate::{
+    db::names::{MemberRow, UserRow},
+    filters::{AuthorKind, ChannelKind, Location, MessageInfo},
+};
 
 /// Discord's number for media channels, which serenity has no name for. They
 /// work like forums.
@@ -87,6 +91,61 @@ pub fn message_info(message: &Message, location: Location) -> MessageInfo {
         content: message.content.clone(),
         has_attachments: !message.attachments.is_empty(),
         has_stickers: !message.sticker_items.is_empty(),
+    }
+}
+
+/// Get the row to store for a user.
+///
+/// # Arguments
+///
+/// - `user` (`&User`) - The user.
+/// - `member` (`Option<MemberRow>`) - How they appear in the guild, if known.
+///
+/// # Returns
+///
+/// - `UserRow` - The row.
+pub fn user_row(user: &User, member: Option<MemberRow>) -> UserRow {
+    UserRow {
+        id: user.id,
+        username: user.name.clone(),
+        global_name: user.global_name.clone(),
+        is_bot: user.bot,
+        avatar: user.avatar.map(|hash| hash.to_string()),
+        member,
+    }
+}
+
+/// Get how a member appears in their guild.
+///
+/// # Arguments
+///
+/// - `member` (`&Member`) - The member.
+///
+/// # Returns
+///
+/// - `MemberRow` - How they appear.
+pub fn member_row(member: &Member) -> MemberRow {
+    MemberRow {
+        nickname: member.nick.clone(),
+        avatar: member.avatar.map(|hash| hash.to_string()),
+        joined_at: member.joined_at.map(|time| *time),
+    }
+}
+
+/// Get how a member that came with a message appears in their guild.
+///
+/// # Arguments
+///
+/// - `member` (`&PartialMember`) - The member.
+///
+/// # Returns
+///
+/// - `MemberRow` - How they appear.
+pub fn partial_member_row(member: &PartialMember) -> MemberRow {
+    MemberRow {
+        nickname: member.nick.clone(),
+        avatar: member.avatar.map(|hash| hash.to_string()),
+        joined_at: member.joined_at.map(|time| *time),
     }
 }
 

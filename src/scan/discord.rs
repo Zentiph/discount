@@ -10,8 +10,8 @@ use chrono::SecondsFormat;
 use serenity::{
     all::{
         ChannelId, Guild, GuildChannel, GuildId, Http, HttpError, LightMethod,
-        Member, Message, MessageId, MessagePagination, Permissions, RoleId,
-        Route, ThreadsData, UserId,
+        Member, Message, MessageId, MessagePagination, MessageReaction,
+        Permissions, RoleId, Route, ThreadsData, User, UserId,
     },
     http::Request,
 };
@@ -21,11 +21,13 @@ use tracing::warn;
 use crate::{
     bot::convert,
     config::guild_config::GuildConfig,
+    db::names::ChannelRow,
     filters::{ChannelKind, allows_location, allows_threads_in},
     scan::{
         channel::{History, PAGE_SIZE, ScanError, Target},
         intervals::Intervals,
     },
+    structure::channel_row,
 };
 
 /// How often to try a request that fails for a reason that may go away.
@@ -39,10 +41,12 @@ const RETRY_DELAY: Duration = Duration::from_secs(5);
 /// # Fields
 ///
 /// - `targets` (`Vec<Target>`) - The channels and threads to scan.
+/// - `threads` (`Vec<ChannelRow>`) - The names of the threads in `targets`.
 /// - `skipped` (`Vec<String>`) - Names of channels that should be scanned, but can't be, and why.
 #[derive(Default, Debug)]
 pub struct Targets {
     pub targets: Vec<Target>,
+    pub threads: Vec<ChannelRow>,
     pub skipped: Vec<String>,
 }
 
@@ -163,6 +167,11 @@ impl DiscordHistory {
                     convert::location(&thread, &guild.channels)
                 && allows_location(&location, config)
             {
+                found.threads.extend(channel_row(
+                    &thread,
+                    &guild.channels,
+                    config,
+                ));
                 found.targets.push(Target {
                     id: thread.id,
                     name: thread.name,
@@ -172,6 +181,30 @@ impl DiscordHistory {
             }
         }
         Ok(found)
+    }
+
+    /// Look up a member of the guild.
+    ///
+    /// # Arguments
+    ///
+    /// - `user` (`UserId`) - The user.
+    ///
+    /// # Returns
+    ///
+    /// - `Result<Option<Member>, ScanError>` - The member, or `None` if they left or never were one, like webhooks.
+    ///
+    /// # Errors
+    ///
+    /// * If the request fails.
+    pub async fn member(
+        &self,
+        user: UserId,
+    ) -> Result<Option<Member>, ScanError> {
+        match retry(|| self.http.get_member(self.guild, user)).await {
+            Ok(member) => Ok(Some(member)),
+            Err(ScanError::NoAccess) => Ok(None),
+            Err(e) => Err(e),
+        }
     }
 
     /// Get the archived threads of a channel that may have wanted messages.
@@ -269,16 +302,75 @@ impl History for DiscordHistory {
         if let Some(roles) = self.roles.lock().await.get(&user) {
             return Ok(roles.clone());
         }
-        let result = retry(|| self.http.get_member(self.guild, user)).await;
-        let roles = match result {
-            Ok(member) => member.roles,
-            // left the guild, or a webhook
-            Err(ScanError::NoAccess) => vec![],
-            Err(e) => return Err(e),
-        };
+        let member = self.member(user).await?;
+        let roles = member.map(|member| member.roles).unwrap_or_default();
         self.roles.lock().await.insert(user, roles.clone());
         Ok(roles)
     }
+
+    async fn reactors(
+        &self,
+        channel: ChannelId,
+        message: MessageId,
+        reaction: &MessageReaction,
+    ) -> Result<Vec<User>, ScanError> {
+        let emoji = reaction.reaction_type.as_data();
+        let route = Route::ChannelMessageReactionEmoji {
+            channel_id: channel,
+            message_id: message,
+            reaction: &emoji,
+        };
+        let details = &reaction.count_details;
+        let mut users = Vec::new();
+        // super reactions are listed separately, which serenity's own method
+        // has no support for
+        for (kind, count) in [("0", details.normal), ("1", details.burst)] {
+            if count == 0 {
+                continue;
+            }
+            let mut after = None;
+            loop {
+                let mut params =
+                    vec![("type", kind.to_owned()), ("limit", "100".into())];
+                params
+                    .extend(after.map(|id: UserId| ("after", id.to_string())));
+                let result: Result<Vec<User>, _> = retry(|| {
+                    let request = Request::new(route, LightMethod::Get)
+                        .params(Some(params.clone()));
+                    self.http.fire(request)
+                })
+                .await;
+                let page = match result {
+                    Ok(page) => page,
+                    // the message or reaction was just removed
+                    Err(ScanError::NoAccess) => break,
+                    // like for some deleted emojis; failing here would stop
+                    // the rest of the channel from ever being scanned
+                    Err(ScanError::Discord(e)) if is_bad_request(&e) => {
+                        warn!("Can't tell who reacted to {message}: {e}");
+                        break;
+                    }
+                    Err(e) => return Err(e),
+                };
+                let is_last = page.len() < 100;
+                after = page.last().map(|user| user.id);
+                users.extend(page);
+                if is_last {
+                    break;
+                }
+            }
+        }
+        Ok(users)
+    }
+}
+
+/// Check if Discord rejected a request as invalid.
+fn is_bad_request(error: &serenity::Error) -> bool {
+    matches!(
+        error,
+        serenity::Error::Http(e)
+            if HttpError::status_code(e).is_some_and(|s| s.as_u16() == 400)
+    )
 }
 
 /// Check if the bot can read a channel's history.

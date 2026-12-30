@@ -5,24 +5,32 @@
 use std::collections::BTreeMap;
 
 use serenity::all::{
-    Attachment, Message, MessageType, MessageUpdateEvent, ReactionType,
+    Attachment, Message, MessageType, MessageUpdateEvent, ReactionType, User,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
     bot::convert,
-    config::guild_config::FieldConfig,
-    db::messages::{AttachmentRow, EmojiCount, MessageFields, MessageRow},
+    config::guild_config::{FieldConfig, GuildConfig},
+    db::{
+        messages::{
+            AttachmentRow, EmojiCount, MessageFields, MessageRow, StickerRow,
+        },
+        names::UserRow,
+    },
     filters::{AuthorKind, ChannelKind, Location},
 };
 
 /// Build the row to store for a message.
 ///
+/// Messages don't come with who reacted to them, so if that's collected,
+/// `reactors` is left empty to be filled in.
+///
 /// # Arguments
 ///
 /// - `message` (`&Message`) - The message.
 /// - `location` (`&Location`) - Where it was sent.
-/// - `config` (`&FieldConfig`) - The fields to collect.
+/// - `guild_config` (`&GuildConfig`) - The guild's config.
 ///
 /// # Returns
 ///
@@ -30,8 +38,9 @@ use crate::{
 pub fn extract(
     message: &Message,
     location: &Location,
-    config: &FieldConfig,
+    guild_config: &GuildConfig,
 ) -> MessageRow {
+    let config = &guild_config.fields;
     let author_kind = convert::author_kind(message);
     let include_thread = match location.kind {
         ChannelKind::Forum => config.include_forum_info,
@@ -78,6 +87,22 @@ pub fn extract(
                 })
                 .collect()
         }),
+        reactors: (config.include_reactions && config.include_reactors)
+            .then(Vec::new),
+        mentions: config
+            .include_mentioned_users
+            .then(|| mentioned_users(&message.mentions, guild_config)),
+        stickers: config.include_stickers.then(|| {
+            message
+                .sticker_items
+                .iter()
+                .map(|sticker| StickerRow {
+                    id: sticker.id,
+                    name: sticker.name.clone(),
+                    format: sticker.format_type.into(),
+                })
+                .collect()
+        }),
         ..Default::default()
     };
     set_content(&mut fields, &message.content, config);
@@ -86,7 +111,10 @@ pub fn extract(
     MessageRow {
         id: message.id,
         channel_id: location.channel,
-        author_id: message.author.id,
+        author: convert::user_row(
+            &message.author,
+            message.member.as_deref().map(convert::partial_member_row),
+        ),
         created_at: *message.timestamp,
         kind: message.kind.into(),
         is_bot: author_kind == AuthorKind::Bot,
@@ -100,15 +128,16 @@ pub fn extract(
 /// # Arguments
 ///
 /// - `event` (`&MessageUpdateEvent`) - The edit.
-/// - `config` (`&FieldConfig`) - The fields to collect.
+/// - `guild_config` (`&GuildConfig`) - The guild's config.
 ///
 /// # Returns
 ///
 /// - `MessageFields` - The changed fields. The rest are `None`.
 pub fn extract_edit(
     event: &MessageUpdateEvent,
-    config: &FieldConfig,
+    guild_config: &GuildConfig,
 ) -> MessageFields {
+    let config = &guild_config.fields;
     let mentions = event
         .mentions
         .as_ref()
@@ -130,6 +159,11 @@ pub fn extract_edit(
                 count_mentions(users.len(), roles.len(), everyone)
             },
         ),
+        mentions: event
+            .mentions
+            .as_ref()
+            .filter(|_| config.include_mentioned_users)
+            .map(|users| mentioned_users(users, guild_config)),
         ..Default::default()
     };
     if let Some(content) = &event.content {
@@ -202,6 +236,15 @@ fn set_attachments(
     });
 }
 
+/// Get the users mentioned by a message, except for blocked ones.
+fn mentioned_users(users: &[User], config: &GuildConfig) -> Vec<UserRow> {
+    users
+        .iter()
+        .filter(|user| !config.blocks_user(user.id))
+        .map(|user| convert::user_row(user, None))
+        .collect()
+}
+
 /// Count the mentions in a message, with @everyone and @here as one.
 fn count_mentions(users: usize, roles: usize, everyone: bool) -> u32 {
     to_count(users + roles + usize::from(everyone))
@@ -266,7 +309,9 @@ fn to_count(count: usize) -> u32 {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
-    use serenity::all::{AttachmentId, ChannelId, MessageId, UserId};
+    use serenity::all::{
+        AttachmentId, ChannelId, MessageId, StickerId, UserId,
+    };
 
     use super::*;
 
@@ -328,6 +373,28 @@ mod tests {
         }
     }
 
+    fn with_fields(fields: FieldConfig) -> GuildConfig {
+        GuildConfig {
+            fields,
+            ..Default::default()
+        }
+    }
+
+    fn everything() -> GuildConfig {
+        with_fields(FieldConfig::everything())
+    }
+
+    fn user(id: u64, username: &str, is_bot: bool) -> UserRow {
+        UserRow {
+            id: UserId::new(id),
+            username: username.into(),
+            global_name: None,
+            is_bot,
+            avatar: None,
+            member: None,
+        }
+    }
+
     fn nothing() -> FieldConfig {
         FieldConfig {
             include_word_count: false,
@@ -349,16 +416,13 @@ mod tests {
 
     #[test]
     fn everything_is_extracted() {
-        let row = extract(
-            &message(),
-            &thread(ChannelKind::Text),
-            &FieldConfig::everything(),
-        );
+        let row =
+            extract(&message(), &thread(ChannelKind::Text), &everything());
         let content = "héy 👋 <:blob:42>  https://example.com";
         let expected = MessageRow {
             id: MessageId::new(100),
             channel_id: ChannelId::new(10),
-            author_id: UserId::new(3),
+            author: user(3, "someone", true),
             created_at: "2026-01-01T00:00:00.123Z".parse().unwrap(),
             kind: 19,
             is_bot: true,
@@ -382,6 +446,13 @@ mod tests {
                     size: 1024,
                 }]),
                 reactions: Some(vec![emoji("❤️", None, 2)]),
+                reactors: Some(vec![]),
+                mentions: Some(vec![user(4, "other", false)]),
+                stickers: Some(vec![StickerRow {
+                    id: StickerId::new(1),
+                    name: "s".into(),
+                    format: 1,
+                }]),
                 emojis: Some(vec![
                     emoji("42", Some("blob"), 1),
                     emoji("👋", None, 1),
@@ -392,8 +463,20 @@ mod tests {
     }
 
     #[test]
+    fn blocked_users_are_not_in_mentions() {
+        let mut config = everything();
+        config.blacklist.users.insert(UserId::new(4));
+        let row = extract(&message(), &thread(ChannelKind::Text), &config);
+        assert_eq!(row.fields.mentions, Some(vec![]));
+    }
+
+    #[test]
     fn disabled_fields_are_left_out() {
-        let row = extract(&message(), &thread(ChannelKind::Text), &nothing());
+        let row = extract(
+            &message(),
+            &thread(ChannelKind::Text),
+            &with_fields(nothing()),
+        );
         assert_eq!(row.fields, MessageFields::default());
     }
 
@@ -403,12 +486,8 @@ mod tests {
         message.content.clear();
         message.attachments.clear();
         message.reactions.clear();
-        let fields = extract(
-            &message,
-            &thread(ChannelKind::Text),
-            &FieldConfig::everything(),
-        )
-        .fields;
+        let fields =
+            extract(&message, &thread(ChannelKind::Text), &everything()).fields;
         assert_eq!(fields.char_count, Some(0));
         assert_eq!(fields.has_link, Some(false));
         assert_eq!(fields.attachments, Some(vec![]));
@@ -429,7 +508,7 @@ mod tests {
                 include_forum_info: forums,
                 ..nothing()
             };
-            let row = extract(&message(), &thread(kind), &config);
+            let row = extract(&message(), &thread(kind), &with_fields(config));
             assert_eq!(row.fields.thread_id.is_some(), stored);
         }
     }
@@ -438,11 +517,7 @@ mod tests {
     fn only_replies_have_a_reply_id() {
         let mut message = message();
         message.kind = MessageType::Regular; // a forward
-        let row = extract(
-            &message,
-            &thread(ChannelKind::Text),
-            &FieldConfig::everything(),
-        );
+        let row = extract(&message, &thread(ChannelKind::Text), &everything());
         assert_eq!(row.fields.reply_to_id, None);
     }
 
@@ -456,7 +531,7 @@ mod tests {
                 .extend(extra.as_object().unwrap().clone());
             serde_json::from_value::<MessageUpdateEvent>(value).unwrap()
         };
-        let everything = FieldConfig::everything();
+        let everything = everything();
 
         // Discord loading a link's preview
         let fields = extract_edit(&edit(json!({"embeds": [{}]})), &everything);
@@ -480,7 +555,10 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(extract_edit(&event, &everything), expected);
-        assert_eq!(extract_edit(&event, &nothing()), MessageFields::default());
+        assert_eq!(
+            extract_edit(&event, &with_fields(nothing())),
+            MessageFields::default()
+        );
     }
 
     #[test]

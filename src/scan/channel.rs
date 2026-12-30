@@ -1,7 +1,11 @@
 //! Scans the messages of a single channel or thread.
 
 use chrono::{DateTime, Utc};
-use serenity::all::{ChannelId, Message, MessageId, RoleId, UserId};
+use std::collections::HashSet;
+
+use serenity::all::{
+    ChannelId, Message, MessageId, MessageReaction, RoleId, User, UserId,
+};
 use sqlx::SqlitePool;
 use tracing::info;
 
@@ -9,10 +13,12 @@ use crate::{
     bot::convert,
     config::guild_config::GuildConfig,
     db::{
-        messages::{OnDuplicate, StoreCounts, store_messages},
+        messages::{
+            OnDuplicate, ReactorRow, StoreCounts, is_stored, store_messages,
+        },
         scan_state::Checkpoint,
     },
-    extract::extract,
+    extract::{emoji_key, extract},
     filters::{Location, should_log},
     scan::intervals::Intervals,
 };
@@ -21,7 +27,7 @@ use crate::{
 pub const PAGE_SIZE: u8 = 100;
 
 /// How many pages to log progress after.
-const PROGRESS_INTERVAL: usize = 50;
+const PROGRESS_INTERVAL: usize = 10;
 
 /// A reason a channel couldn't be scanned.
 ///
@@ -57,6 +63,14 @@ pub trait History: Sync {
         &self,
         user: UserId,
     ) -> impl Future<Output = Result<Vec<RoleId>, ScanError>> + Send;
+
+    /// Get everyone who added a reaction to a message.
+    fn reactors(
+        &self,
+        channel: ChannelId,
+        message: MessageId,
+        reaction: &MessageReaction,
+    ) -> impl Future<Output = Result<Vec<User>, ScanError>> + Send;
 }
 
 /// A channel or thread to scan.
@@ -146,7 +160,18 @@ pub async fn scan_channel(
             if should_log(&info, config, settings.now)
                 .map_err(ScanError::Config)?
             {
-                rows.push(extract(message, &info.location, &config.fields));
+                let mut row = extract(message, &info.location, config);
+                // reactions take extra requests, so avoid needless ones
+                if let Some(reactors) = &mut row.fields.reactors
+                    && !message.reactions.is_empty()
+                    && (settings.on_duplicate == OnDuplicate::Update
+                        || !is_stored(&settings.pool, message.id).await?)
+                {
+                    *reactors =
+                        find_reactors(history, target.id, message, config)
+                            .await?;
+                }
+                rows.push(row);
             }
         }
 
@@ -179,6 +204,29 @@ pub async fn scan_channel(
     Ok(counts)
 }
 
+/// Get everyone who reacted to a message, except for blocked users.
+async fn find_reactors(
+    history: &impl History,
+    channel: ChannelId,
+    message: &Message,
+    config: &GuildConfig,
+) -> Result<Vec<ReactorRow>, ScanError> {
+    let mut rows = Vec::new();
+    for reaction in &message.reactions {
+        let (emoji, _) = emoji_key(&reaction.reaction_type);
+        let mut seen = HashSet::new();
+        for user in history.reactors(channel, message.id, reaction).await? {
+            if seen.insert(user.id) && !config.blocks_user(user.id) {
+                rows.push(ReactorRow {
+                    emoji: emoji.clone(),
+                    user: convert::user_row(&user, None),
+                });
+            }
+        }
+    }
+    Ok(rows)
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
@@ -202,6 +250,10 @@ mod tests {
         requests: Mutex<Vec<u64>>,
         /// Fail requests after this many.
         fail_after: Option<usize>,
+        /// Messages with a reaction by users 7 and 8.
+        reacted: Vec<u64>,
+        /// The messages that reactors were requested for.
+        reactor_requests: Mutex<Vec<u64>>,
     }
     impl History for FakeHistory {
         async fn messages_after(
@@ -221,16 +273,49 @@ mod tests {
             ids.sort_unstable();
             ids.truncate(PAGE_SIZE.into());
             // Discord returns the newest first
-            Ok(ids.into_iter().rev().map(message).collect())
+            Ok(ids
+                .into_iter()
+                .rev()
+                .map(|id| message(id, self.reacted.contains(&id)))
+                .collect())
         }
 
         async fn roles(&self, user: UserId) -> Result<Vec<RoleId>, ScanError> {
             Ok(vec![RoleId::new(user.get() + 1000)])
         }
+
+        async fn reactors(
+            &self,
+            _channel: ChannelId,
+            message: MessageId,
+            _reaction: &MessageReaction,
+        ) -> Result<Vec<User>, ScanError> {
+            self.reactor_requests.lock().unwrap().push(message.get());
+            Ok([7, 8]
+                .map(|id| {
+                    serde_json::from_value(json!({
+                        "id": id.to_string(),
+                        "username": "reactor",
+                        "discriminator": "0",
+                        "avatar": null,
+                    }))
+                    .unwrap()
+                })
+                .into())
+        }
     }
 
     /// A message by user 1 if its ID is odd, or user 2 if it's even.
-    fn message(id: u64) -> Message {
+    fn message(id: u64, has_reaction: bool) -> Message {
+        let reaction = json!({
+            "count": 2,
+            "count_details": {"burst": 0, "normal": 2},
+            "me": false,
+            "me_burst": false,
+            "burst_colors": [],
+            "emoji": {"id": null, "name": "👍"},
+        });
+        let reactions = if has_reaction { vec![reaction] } else { vec![] };
         serde_json::from_value(json!({
             "id": id.to_string(),
             "channel_id": "10",
@@ -249,6 +334,7 @@ mod tests {
             "mention_roles": [],
             "attachments": [],
             "embeds": [],
+            "reactions": reactions,
             "pinned": false,
             "type": 0,
         }))
@@ -424,6 +510,54 @@ mod tests {
         assert_eq!(stored(&settings).await, [2002, 2004]);
         // skipped messages count as handled
         assert_eq!(progress(&settings).await, Some(MessageId::new(2004)));
+        settings.pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn reactors_are_requested_when_needed() {
+        let mut config: GuildConfig = toml::from_str(
+            "[blacklist]\nusers = [8]\n[fields]\ninclude_reactors = true",
+        )
+        .unwrap();
+        let history = FakeHistory {
+            ids: vec![2001, 2002, 2003],
+            reacted: vec![2001, 2003],
+            ..Default::default()
+        };
+        {
+            let (_dir, mut settings) = settings(&config, NOW).await;
+            let requests = || history.reactor_requests.lock().unwrap().clone();
+            let scan = async |settings: &ScanSettings<'_>| {
+                scan_channel(&history, settings, &target(None), None)
+                    .await
+                    .unwrap();
+            };
+            scan(&settings).await;
+            let rows: Vec<(i64, String, i64)> =
+                sqlx::query_as("SELECT * FROM message_reactors")
+                    .fetch_all(&settings.pool)
+                    .await
+                    .unwrap();
+            // user 8 is blocked
+            let expected = [(2001, "👍".into(), 7), (2003, "👍".into(), 7)];
+            assert_eq!(rows, expected);
+            assert_eq!(requests(), [2003, 2001]);
+
+            // not for messages that will be skipped
+            scan(&settings).await;
+            assert_eq!(requests().len(), 2);
+            settings.on_duplicate = OnDuplicate::Update;
+            scan(&settings).await;
+            assert_eq!(requests().len(), 4);
+            settings.pool.close().await;
+        }
+
+        config.fields.include_reactors = false;
+        let (_dir, settings) = settings(&config, NOW).await;
+        scan_channel(&history, &settings, &target(None), None)
+            .await
+            .unwrap();
+        assert_eq!(history.reactor_requests.lock().unwrap().len(), 4);
         settings.pool.close().await;
     }
 
