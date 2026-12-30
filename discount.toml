@@ -19,3 +19,16 @@ log_level = "Info"
 # The default settings to use for guilds when a
 # per-guild setting is not specified for a guild
 [default_guild_config]
+# Timezone for time range dates/times that have no UTC offset (IANA name)
+timezone = "UTC"
+
+# Messages are only logged if sent within these ranges (leave out to log any time)
+# start and end can each be left out for no limit
+#   "2026-01-01"                 a whole day in the timezone above
+#   "2026-01-01T09:30:00"        a date and time in the timezone above
+#   "2026-01-01T09:30:00-05:00"  a date and time with its own UTC offset
+#   "-7d"                        relative to now (negative = in the past)
+# [[default_guild_config.time_ranges]]
+# name = "2026"
+# start = "2026-01-01"
+# end = "2026-12-31"

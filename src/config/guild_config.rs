@@ -1,7 +1,659 @@
 //! Per-guild configuration.
 
-use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 
+use chrono::{DateTime, Utc};
+use chrono_tz::Tz;
+use serde::{Deserialize, Serialize};
+use serenity::all::{ChannelId, RoleId, Timestamp, UserId};
+use tracing::warn;
+
+use crate::config::time_range::TimeRange;
+
+/// A filter mode for guild data.
+///
+/// # Variants
+///
+/// - `Blacklist` - Records everything EXCEPT what is blacklisted.
+/// - `Whitelist` - Records ONLY what is whitelisted and ignores everything else.
+#[derive(Serialize, Deserialize, PartialEq, Eq, Debug)]
+pub enum FilterMode {
+    Blacklist,
+    Whitelist,
+}
+
+/// A ruleset for a guild.
+///
+/// Contains IDs of various items of interest. These items will either be
+/// ignored or sought out, based on a `GuildConfig`'s `FilterMode`.
+///
+/// # Fields
+///
+/// - `users` (`HashSet<UserId>`) - A set of user IDs to track.
+/// - `roles` (`HashSet<RoleId>`) - A set of role IDs to track.
+/// - `channels` (`HashSet<ChannelId>`) - A set of channel IDs to track.
+/// - `categories` (`HashSet<ChannelId>`) - A set of category IDs to track.
+/// - `threads` (`HashSet<ChannelId>`) - A set of thread IDs to track.
 #[derive(Serialize, Deserialize, Default, PartialEq, Eq, Debug)]
 #[serde(default, deny_unknown_fields)]
-pub struct GuildConfig {}
+pub struct RuleSet {
+    #[serde(with = "id_set")]
+    pub users: HashSet<UserId>,
+
+    #[serde(with = "id_set")]
+    pub roles: HashSet<RoleId>,
+
+    #[serde(with = "id_set")]
+    pub channels: HashSet<ChannelId>,
+
+    #[serde(with = "id_set")]
+    pub categories: HashSet<ChannelId>,
+
+    #[serde(with = "id_set")]
+    pub threads: HashSet<ChannelId>,
+}
+
+/// A configuration of how to filter logged messages.
+///
+/// # Fields
+///
+/// - `include_bots` (`bool`) - Whether to include messages from bots.
+/// - `include_webhooks` (`bool`) - Whether to include webhooks.
+/// - `include_system_messages` (`bool`) - Whether to include system messages (joins, boosts, pins).
+/// - `include_threads` (`bool`) - Whether to include threads.
+/// - `include_forum_posts` (`bool`) - Whether to include forum posts.
+/// - `include_voice_channels` (`bool`) - Whether to include voice channel text chats.
+/// - `include_stage_channels` (`bool`) - Whether to include stage channel text chats.
+/// - `include_announcement_channels` (`bool`) - Whether to include announcement channels.
+/// - `include_nsfw_channels` (`bool`) - Whether to include NSFW channels.
+/// - `ignore_attachment_only_messages` (`bool`) - Whether to ignore attachment only messages (bare videos, images, audio).
+/// - `ignore_sticker_only_messages` (`bool`) - Whether to ignore sticker only messages.
+/// - `ignore_prefixed_messages` (`bool`) - Whether to ignore prefixed messages (useful for ignoring bot commands, like "!command").
+/// - `minimum_message_length` (`u64`) - The minimum message length necessary to log a message.
+#[derive(Serialize, Deserialize, PartialEq, Eq, Debug)]
+#[serde(default, deny_unknown_fields)]
+pub struct FilterConfig {
+    pub include_bots: bool,
+    pub include_webhooks: bool,
+    pub include_system_messages: bool,
+    pub include_threads: bool,
+    pub include_forum_posts: bool,
+    pub include_voice_channels: bool,
+    pub include_stage_channels: bool,
+    pub include_announcement_channels: bool,
+    pub include_nsfw_channels: bool,
+
+    pub ignore_attachment_only_messages: bool,
+    pub ignore_sticker_only_messages: bool,
+    pub ignore_prefixed_messages: bool,
+
+    pub minimum_message_length: u64,
+}
+impl Default for FilterConfig {
+    /// Creates a default `FilterConfig`.
+    ///
+    /// Field defaults:
+    /// * include_bots: false
+    /// * include_webhooks: false
+    /// * include_system_messages: false
+    /// * include_threads: true
+    /// * include_forum_posts: true
+    /// * include_voice_channels: true
+    /// * include_stage_channels: true
+    /// * include_announcement_channels: true
+    /// * include_nsfw_channels: true
+    /// * ignore_attachment_only_messages: true
+    /// * ignore_sticker_only_messages: true
+    /// * ignore_prefixed_messages: true
+    /// * minimum_message_length: 0
+    ///
+    /// # Returns
+    ///
+    /// - `Self` - The default for a `FilterConfig`.
+    fn default() -> Self {
+        Self {
+            include_bots: false,
+            include_webhooks: false,
+            include_system_messages: false,
+            include_threads: true,
+            include_forum_posts: true,
+            include_voice_channels: true,
+            include_stage_channels: true,
+            include_announcement_channels: true,
+            include_nsfw_channels: true,
+            ignore_attachment_only_messages: true,
+            ignore_sticker_only_messages: true,
+            ignore_prefixed_messages: true,
+            minimum_message_length: 0,
+        }
+    }
+}
+
+// determines what data fields to save per guild. always saved: message ID, channel, author, timestamp
+/// A configuration of what data fields to save per guild.
+///
+/// Message ID, channel, author, and timestamp are always saved.
+///
+/// # Fields
+///
+/// - `include_content` (`bool`) - Whether to include the message's content.
+/// - `include_character_count` (`bool`) - Whether to include the character count of the message.
+/// - `include_word_count` (`bool`) - Whether to include the word count of the message.
+/// - `include_attachment_count` (`bool`) - Whether to include the number of attachments on the message.
+/// - `include_attachment_metadata` (`bool`) - Whether to include the metadata of the message's attachments (type, size).
+/// - `include_embed_count` (`bool`) - Whether to include the number of embeds on the message.
+/// - `include_sticker_count` (`bool`) - Whether to include the number of stickers on the message.
+/// - `include_mention_count` (`bool`) - Whether to include the number of mentions on the message.
+/// - `include_reactions` (`bool`) - Whether to include the reactions on the message.
+/// - `include_reply_to_id` (`bool`) - Whether to include the ID of the replied-to message.
+/// - `include_thread_info` (`bool`) - Whether to include information about the thread the message was sent in.
+/// - `include_forum_info` (`bool`) - Whether to include information about the forum the message was sent in.
+/// - `include_edited` (`bool`) - Whether to include if the message was edited.
+#[derive(Serialize, Deserialize, PartialEq, Eq, Debug)]
+#[serde(default, deny_unknown_fields)]
+pub struct FieldConfig {
+    pub include_content: bool,
+    pub include_character_count: bool,
+    pub include_word_count: bool,
+    pub include_attachment_count: bool,
+    pub include_attachment_metadata: bool,
+    pub include_embed_count: bool,
+    pub include_sticker_count: bool,
+    pub include_mention_count: bool,
+    pub include_reactions: bool,
+    pub include_reply_to_id: bool,
+    pub include_thread_info: bool,
+    pub include_forum_info: bool,
+    pub include_edited: bool,
+}
+impl FieldConfig {
+    /// Creates a minimal `FieldConfig`.
+    ///
+    /// Field presets:
+    /// * include_content: false
+    /// * include_character_count: false
+    /// * include_word_count: true
+    /// * include_attachment_count: true
+    /// * include_attachment_metadata: false
+    /// * include_embed_count: true
+    /// * include_sticker_count: true
+    /// * include_mention_count: false
+    /// * include_reactions: true
+    /// * include_reply_to_id: false
+    /// * include_thread_info: false
+    /// * include_forum_info: false
+    /// * include_edited: false
+    ///
+    /// # Returns
+    ///
+    /// - `Self` - The minimal default for a `FieldConfig`.
+    pub fn minimal() -> Self {
+        Self {
+            include_content: false,
+            include_character_count: false,
+            include_word_count: true,
+            include_attachment_count: true,
+            include_attachment_metadata: false,
+            include_embed_count: true,
+            include_sticker_count: true,
+            include_mention_count: false,
+            include_reactions: true,
+            include_reply_to_id: false,
+            include_thread_info: false,
+            include_forum_info: false,
+            include_edited: false,
+        }
+    }
+
+    /// Creates a standard `FieldConfig`.
+    ///
+    /// Field presets:
+    /// * include_content: false
+    /// * include_character_count: true
+    /// * include_word_count: true
+    /// * include_attachment_count: true
+    /// * include_attachment_metadata: true
+    /// * include_embed_count: true
+    /// * include_sticker_count: true
+    /// * include_mention_count: true
+    /// * include_reactions: true
+    /// * include_reply_to_id: true
+    /// * include_thread_info: false
+    /// * include_forum_info: false
+    /// * include_edited: true
+    ///
+    /// # Returns
+    ///
+    /// - `Self` - The standard default for a `FieldConfig`.
+    pub fn standard() -> Self {
+        Self {
+            include_content: false,
+            include_character_count: true,
+            include_word_count: true,
+            include_attachment_count: true,
+            include_attachment_metadata: true,
+            include_embed_count: true,
+            include_sticker_count: true,
+            include_mention_count: true,
+            include_reactions: true,
+            include_reply_to_id: true,
+            include_thread_info: false,
+            include_forum_info: false,
+            include_edited: true,
+        }
+    }
+
+    /// Creates a `FieldConfig` with everything enabled.
+    ///
+    /// # Returns
+    ///
+    /// - `Self` - A `FieldConfig` with all fields enabled.
+    pub fn everything() -> Self {
+        Self {
+            include_content: true,
+            include_character_count: true,
+            include_word_count: true,
+            include_attachment_count: true,
+            include_attachment_metadata: true,
+            include_embed_count: true,
+            include_sticker_count: true,
+            include_mention_count: true,
+            include_reactions: true,
+            include_reply_to_id: true,
+            include_thread_info: true,
+            include_forum_info: true,
+            include_edited: true,
+        }
+    }
+}
+impl Default for FieldConfig {
+    /// Creates a default `FieldConfig`.
+    ///
+    /// This is the same as `FieldConfig::standard()`.
+    ///
+    /// # Returns
+    ///
+    /// - `Self` - The default for a `FieldConfig`.
+    fn default() -> Self {
+        Self::standard()
+    }
+}
+
+/// A configuration of logging settings for a singular guild.
+///
+/// # Fields
+///
+/// - `enabled` (`bool`) - Whether this configuration is enabled.
+/// - `timezone` (`Tz`) - The timezone for `time_ranges` dates and times that have no UTC offset (IANA name, like "America/New_York").
+/// - `time_ranges` (`Vec<TimeRange>`) - The time ranges to log messages in.
+/// - `filter_mode` (`FilterMode`) - The filter mode.
+/// - `blacklist` (`RuleSet`) - The rules to apply if filter_mode is `FilterMode::Blacklist`.
+/// - `whitelist` (`RuleSet`) - The rules to apply if filter_mode is `FilterMode::Whitelist`.
+/// - `filters` (`FilterConfig`) - The filters to apply to potentially-logged messages.
+/// - `fields` (`FieldConfig`) - The fields to store on logged messages.
+#[derive(Serialize, Deserialize, PartialEq, Eq, Debug)]
+#[serde(default, deny_unknown_fields)]
+pub struct GuildConfig {
+    pub enabled: bool,
+
+    pub timezone: Tz,
+    pub time_ranges: Vec<TimeRange>,
+
+    pub filter_mode: FilterMode,
+    // save separate rulesets for blacklist and whitelist so swapping doesn't
+    // lose config options
+    pub blacklist: RuleSet,
+    pub whitelist: RuleSet,
+
+    pub filters: FilterConfig,
+    pub fields: FieldConfig,
+}
+impl GuildConfig {
+    /// Checks if a Discord timestamp is within any of this guild's time ranges.
+    ///
+    /// Local times are interpreted in the guild's timezone. If the guild has no
+    /// time ranges, every timestamp is accepted.
+    ///
+    /// # Arguments
+    ///
+    /// - `&self` (`GuildConfig`) - The config to check with.
+    /// - `ts` (`Timestamp`) - The `Timestamp` to check.
+    /// - `now` (`DateTime<Utc>`) - The time to resolve relative times with.
+    ///
+    /// # Returns
+    ///
+    /// - `Result<bool, String>` - The result of the check.
+    ///
+    /// # Errors
+    ///
+    /// * If a time range cannot be resolved.
+    pub fn in_time_ranges(
+        &self,
+        ts: Timestamp,
+        now: DateTime<Utc>,
+    ) -> Result<bool, String> {
+        if self.time_ranges.is_empty() {
+            return Ok(true);
+        }
+        for range in &self.time_ranges {
+            if range.contains(ts, now, self.timezone)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Logs a warning for each time range that can't currently match anything.
+    ///
+    /// # Arguments
+    ///
+    /// - `&self` (`GuildConfig`) - The config to check.
+    /// - `now` (`DateTime<Utc>`) - The time to resolve relative times with.
+    pub fn warn_unusable_time_ranges(&self, now: DateTime<Utc>) {
+        for range in &self.time_ranges {
+            let name = range.name();
+            match range.is_empty(now, self.timezone) {
+                Ok(false) => {}
+                Ok(true) => warn!(
+                    "Time range '{name}' matches nothing: its end is before its start (it may have expired)"
+                ),
+                Err(e) => {
+                    warn!("Time range '{name}' cannot be resolved: {e}");
+                }
+            }
+        }
+    }
+}
+impl Default for GuildConfig {
+    /// Creates a default `GuildConfig`.
+    ///
+    /// Default fields:
+    /// * enabled: true
+    /// * timezone: UTC
+    /// * time_ranges: empty Vec
+    /// * filter_mode: Blacklist
+    /// * blacklist: empty ruleset
+    /// * whitelist: empty ruleset
+    /// * filters: default FilterConfig
+    /// * fields: default FieldConfig
+    ///
+    /// # Returns
+    ///
+    /// - `Self` - The default for a `GuildConfig`.
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            timezone: Tz::UTC,
+            time_ranges: Default::default(),
+            filter_mode: FilterMode::Blacklist,
+            blacklist: Default::default(),
+            whitelist: Default::default(),
+            filters: Default::default(),
+            fields: Default::default(),
+        }
+    }
+}
+
+/// A serde module for serializing/deserializing Discord IDs between sets of
+/// numbers and their respective Id types.
+mod id_set {
+    use std::{collections::HashSet, hash::Hash};
+
+    use serde::{Deserialize, Deserializer, Serializer, ser::SerializeSeq};
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum StringOrU64 {
+        U64(u64),
+        Str(String),
+    }
+
+    pub fn serialize<T, S>(
+        ids: &HashSet<T>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error>
+    where
+        T: Copy + Into<u64>,
+        S: Serializer,
+    {
+        let mut seq = serializer.serialize_seq(Some(ids.len()))?;
+        for &id in ids {
+            let raw = id.into();
+            seq.serialize_element(&raw)?;
+        }
+        seq.end()
+    }
+
+    pub fn deserialize<'de, T, D>(
+        deserializer: D,
+    ) -> Result<HashSet<T>, D::Error>
+    where
+        T: Eq + Hash + From<u64>,
+        D: Deserializer<'de>,
+    {
+        let items = Vec::<StringOrU64>::deserialize(deserializer)?;
+        items
+            .into_iter()
+            .map(|item| {
+                let raw = match item {
+                    StringOrU64::U64(n) => n,
+                    StringOrU64::Str(s) => {
+                        s.parse().map_err(serde::de::Error::custom)?
+                    }
+                };
+                if raw == 0 {
+                    return Err(serde::de::Error::custom(
+                        "Discord ID cannot be 0",
+                    ));
+                }
+                Ok(T::from(raw))
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalid_ids_are_rejected() {
+        for id in ["0", r#""0""#, "-1", r#""abc""#] {
+            for key in ["users", "roles", "channels", "categories", "threads"] {
+                let raw = format!("[blacklist]\n{key} = [{id}]");
+                assert!(
+                    toml::from_str::<GuildConfig>(&raw).is_err(),
+                    "accepted {key} = [{id}]"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ids_can_be_integers_or_strings() {
+        const A: u64 = 175928847299117063;
+        const B: u64 = 1234567890123456789;
+        let expected = HashSet::from([UserId::new(A), UserId::new(B)]);
+
+        for ids in [
+            format!("[{A}, {B}]"),
+            format!(r#"["{A}", "{B}"]"#),
+            format!(r#"[{A}, "{B}"]"#),
+        ] {
+            let config: GuildConfig =
+                toml::from_str(&format!("[blacklist]\nusers = {ids}")).unwrap();
+            assert_eq!(config.blacklist.users, expected);
+        }
+    }
+
+    #[test]
+    fn unknown_nested_keys_are_rejected() {
+        for (section, valid) in [
+            ("[blacklist]", "users = [1]"),
+            ("[whitelist]", "users = [1]"),
+            ("[filters]", "include_bots = true"),
+            ("[fields]", "include_content = true"),
+            ("[[time_ranges]]", r#"name = "a""#),
+        ] {
+            let valid = format!("{section}\n{valid}");
+            assert!(toml::from_str::<GuildConfig>(&valid).is_ok(), "{section}");
+
+            let invalid = format!("{valid}\nunknown_key = 1");
+            assert!(
+                toml::from_str::<GuildConfig>(&invalid).is_err(),
+                "accepted unknown key in {section}"
+            );
+        }
+    }
+
+    #[test]
+    fn partial_config_keeps_other_defaults() {
+        let config: GuildConfig =
+            toml::from_str("[filters]\ninclude_bots = true").unwrap();
+        let expected = GuildConfig {
+            filters: FilterConfig {
+                include_bots: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert_eq!(config, expected);
+    }
+
+    #[test]
+    fn full_config_survives_toml_round_trip() {
+        let rules = |base: u64| RuleSet {
+            users: HashSet::from([UserId::new(base), UserId::new(base + 1)]),
+            roles: HashSet::from([RoleId::new(base + 2)]),
+            channels: HashSet::from([ChannelId::new(base + 3)]),
+            categories: HashSet::from([ChannelId::new(base + 4)]),
+            threads: HashSet::from([ChannelId::new(base + 5)]),
+        };
+        // every value differs from its default
+        let config = GuildConfig {
+            enabled: false,
+            timezone: Tz::America__New_York,
+            time_ranges: vec![
+                TimeRange::parse("week", Some("-7d"), None).unwrap(),
+                TimeRange::parse(
+                    "fixed",
+                    Some("2026-01-01"),
+                    Some("2026-02-01T00:00:00Z"),
+                )
+                .unwrap(),
+            ],
+            filter_mode: FilterMode::Whitelist,
+            blacklist: rules(175928847299117063),
+            whitelist: rules(1234567890123456789),
+            filters: FilterConfig {
+                include_bots: true,
+                include_webhooks: true,
+                include_system_messages: true,
+                include_threads: false,
+                include_forum_posts: false,
+                include_voice_channels: false,
+                include_stage_channels: false,
+                include_announcement_channels: false,
+                include_nsfw_channels: false,
+                ignore_attachment_only_messages: false,
+                ignore_sticker_only_messages: false,
+                ignore_prefixed_messages: false,
+                minimum_message_length: 5,
+            },
+            fields: FieldConfig {
+                include_content: true,
+                include_character_count: false,
+                include_word_count: false,
+                include_attachment_count: false,
+                include_attachment_metadata: false,
+                include_embed_count: false,
+                include_sticker_count: false,
+                include_mention_count: false,
+                include_reactions: false,
+                include_reply_to_id: false,
+                include_thread_info: true,
+                include_forum_info: true,
+                include_edited: false,
+            },
+        };
+        let saved = toml::to_string(&config).unwrap();
+        assert_eq!(toml::from_str::<GuildConfig>(&saved).unwrap(), config);
+    }
+
+    #[test]
+    fn time_ranges_use_guild_timezone() {
+        let config = |tz: &str| {
+            toml::from_str::<GuildConfig>(&format!(
+                r#"
+                timezone = "{tz}"
+                [[time_ranges]]
+                name = "new year"
+                start = "2026-01-01"
+                end = "2026-01-01"
+                "#
+            ))
+            .unwrap()
+        };
+        let now: DateTime<Utc> = "2026-01-01T02:00:00Z".parse().unwrap();
+
+        assert!(config("UTC").in_time_ranges(now.into(), now).unwrap());
+        // still December 31st in New York
+        assert!(
+            !config("America/New_York")
+                .in_time_ranges(now.into(), now)
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn expired_range_does_not_block_later_ranges() {
+        let config: GuildConfig = toml::from_str(
+            r#"
+            [[time_ranges]]
+            name = "expired"
+            start = "-7d"
+            end = "2026-01-10"
+            [[time_ranges]]
+            name = "active"
+            start = "-1d"
+            "#,
+        )
+        .unwrap();
+        let now: DateTime<Utc> = "2026-02-01T00:00:00Z".parse().unwrap();
+        assert_eq!(config.in_time_ranges(now.into(), now), Ok(true));
+    }
+
+    #[test]
+    fn no_time_ranges_accepts_everything() {
+        let now = Utc::now();
+        assert!(
+            GuildConfig::default()
+                .in_time_ranges(now.into(), now)
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn local_times_survive_toml_round_trip() {
+        let config: GuildConfig = toml::from_str(
+            r#"
+            timezone = "Asia/Tokyo"
+            [[time_ranges]]
+            name = "a"
+            start = "2026-01-01"
+            end = "2026-02-01T09:30"
+            "#,
+        )
+        .unwrap();
+        let saved = toml::to_string(&config).unwrap();
+        assert!(saved.contains("2026-02-01T09:30:00\""));
+        assert_eq!(toml::from_str::<GuildConfig>(&saved).unwrap(), config);
+    }
+
+    #[test]
+    fn unknown_timezone_is_rejected() {
+        assert!(
+            toml::from_str::<GuildConfig>(r#"timezone = "Mars/Base""#).is_err()
+        );
+    }
+}
