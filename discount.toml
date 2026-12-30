@@ -39,6 +39,37 @@ update_on_rescan = false
 # start = "2026-01-01"
 # end = "2026-12-31"
 
+# Everything there is to know about messages sent by people.
+# By default, message text and some details are left out,
+# and messages with only attachments, only stickers, or starting with "!" are skipped.
+# After enabling more fields, turn on update_on_rescan for one start to also
+# fill them in for messages that are already stored.
+# [default_guild_config.filters]
+# ignore_attachment_only_messages = false
+# ignore_sticker_only_messages = false
+# ignore_prefixed_messages = false
+#
+# [default_guild_config.fields]
+# include_content = true
+# include_character_count = true
+# include_word_count = true
+# include_attachment_count = true
+# include_attachment_metadata = true
+# include_embed_count = true
+# include_sticker_count = true
+# include_stickers = true
+# include_mention_count = true
+# include_mentioned_users = true
+# include_reactions = true
+# include_reactors = true # makes scans slower
+# include_reply_to_id = true
+# include_thread_info = true
+# include_forum_info = true
+# include_edited = true
+# include_deleted = true
+# include_emojis = true
+# include_link_presence = true
+
 # Settings for a single guild, by its ID.
 # Anything left out comes from default_guild_config.
 # Lists are replaced, not combined.

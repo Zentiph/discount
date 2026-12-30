@@ -7,9 +7,9 @@ use std::sync::Arc;
 use chrono::Utc;
 use serenity::{
     all::{
-        ActivityData, ChannelId, Context, EventHandler, Guild, GuildId,
-        Message, MessageId, MessageUpdateEvent, Reaction, Ready,
-        UnavailableGuild,
+        ActivityData, ChannelId, Context, EventHandler, Guild, GuildChannel,
+        GuildId, Message, MessageId, MessageUpdateEvent, PartialGuild,
+        Reaction, Ready, UnavailableGuild,
     },
     async_trait,
 };
@@ -21,6 +21,7 @@ use crate::{
     db::{messages::MessageFields, writer::WriteOp},
     extract::{emoji_key, extract, extract_edit},
     filters::{Location, should_log},
+    structure::{changed_rows, channel_row},
 };
 
 /// The bot's core.
@@ -84,6 +85,22 @@ impl Bot {
             self.state.writers.send(guild, op).await;
         }
     }
+
+    /// Store the current name and place of a channel or thread.
+    async fn update_channel(&self, ctx: &Context, channel: &GuildChannel) {
+        let id = channel.guild_id;
+        let Some(config) = self.enabled_config(id) else {
+            return;
+        };
+        let rows = ctx
+            .cache
+            .guild(id)
+            .map(|guild| changed_rows(channel, &guild.channels, config))
+            .unwrap_or_default();
+        if !rows.is_empty() {
+            self.state.writers.send(id, WriteOp::Channels(rows)).await;
+        }
+    }
 }
 #[async_trait]
 impl EventHandler for Bot {
@@ -107,13 +124,26 @@ impl EventHandler for Bot {
         _is_new: Option<bool>,
     ) {
         let (id, name) = (guild.id, &guild.name);
-        if self.enabled_config(id).is_none() {
+        let Some(config) = self.enabled_config(id) else {
             debug!("Skipping guild '{name}' ({id}), since it's disabled");
             return;
-        }
+        };
         match self.state.db_manager.get(id).await {
             Ok(_) => {
                 info!("Opened database of guild '{name}' ({id})");
+                let op = WriteOp::Guild {
+                    name: name.clone(),
+                    icon: guild.icon.map(|hash| hash.to_string()),
+                };
+                self.state.writers.send(id, op).await;
+                let rows = guild
+                    .channels
+                    .values()
+                    .chain(&guild.threads)
+                    .filter_map(|c| channel_row(c, &guild.channels, config))
+                    .collect();
+                self.state.writers.send(id, WriteOp::Channels(rows)).await;
+
                 let state = Arc::clone(&self.state);
                 self.state.scanner.start(state, ctx, guild);
             }
@@ -139,6 +169,48 @@ impl EventHandler for Bot {
         }
     }
 
+    async fn guild_update(
+        &self,
+        _ctx: Context,
+        _old: Option<Guild>,
+        guild: PartialGuild,
+    ) {
+        if self.enabled_config(guild.id).is_some() {
+            let op = WriteOp::Guild {
+                name: guild.name,
+                icon: guild.icon.map(|hash| hash.to_string()),
+            };
+            self.state.writers.send(guild.id, op).await;
+        }
+    }
+
+    // deleted channels stay stored, since their messages do too
+    async fn channel_create(&self, ctx: Context, channel: GuildChannel) {
+        self.update_channel(&ctx, &channel).await;
+    }
+
+    async fn channel_update(
+        &self,
+        ctx: Context,
+        _old: Option<GuildChannel>,
+        channel: GuildChannel,
+    ) {
+        self.update_channel(&ctx, &channel).await;
+    }
+
+    async fn thread_create(&self, ctx: Context, thread: GuildChannel) {
+        self.update_channel(&ctx, &thread).await;
+    }
+
+    async fn thread_update(
+        &self,
+        ctx: Context,
+        _old: Option<GuildChannel>,
+        thread: GuildChannel,
+    ) {
+        self.update_channel(&ctx, &thread).await;
+    }
+
     async fn message(&self, ctx: Context, message: Message) {
         let Some(guild) = message.guild_id else {
             return; // a DM
@@ -156,7 +228,7 @@ impl EventHandler for Bot {
         let info = convert::message_info(&message, location);
         match should_log(&info, config, Utc::now()) {
             Ok(true) => {
-                let row = extract(&message, &info.location, &config.fields);
+                let row = extract(&message, &info.location, config);
                 let op = WriteOp::Insert(Box::new(row));
                 self.state.writers.send(guild, op).await;
             }
@@ -175,7 +247,7 @@ impl EventHandler for Bot {
         if let Some(guild) = event.guild_id
             && let Some(config) = self.enabled_config(guild)
         {
-            let fields = extract_edit(&event, &config.fields);
+            let fields = extract_edit(&event, config);
             if fields != MessageFields::default() {
                 let op = WriteOp::Edit {
                     id: event.id,
@@ -209,14 +281,30 @@ impl EventHandler for Bot {
     async fn reaction_add(&self, _ctx: Context, reaction: Reaction) {
         let (emoji, name) = emoji_key(&reaction.emoji);
         let id = reaction.message_id;
-        let op = WriteOp::AddReaction { id, emoji, name };
+        let user = reaction
+            .guild_id
+            .and_then(|guild| self.enabled_config(guild))
+            .filter(|config| config.fields.include_reactors)
+            .zip(reaction.member.as_ref())
+            .filter(|(config, member)| !config.blocks_user(member.user.id))
+            .map(|(_, member)| {
+                let row = convert::member_row(member);
+                Box::new(convert::user_row(&member.user, Some(row)))
+            });
+        let op = WriteOp::AddReaction {
+            id,
+            emoji,
+            name,
+            user,
+        };
         self.change_reactions(reaction.guild_id, op).await;
     }
 
     async fn reaction_remove(&self, _ctx: Context, reaction: Reaction) {
         let (emoji, _) = emoji_key(&reaction.emoji);
         let id = reaction.message_id;
-        let op = WriteOp::RemoveReaction { id, emoji };
+        let user = reaction.user_id;
+        let op = WriteOp::RemoveReaction { id, emoji, user };
         self.change_reactions(reaction.guild_id, op).await;
     }
 

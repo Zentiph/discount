@@ -153,8 +153,11 @@ impl Default for FilterConfig {
 /// - `include_attachment_metadata` (`bool`) - Whether to include the metadata of the message's attachments (type, size).
 /// - `include_embed_count` (`bool`) - Whether to include the number of embeds on the message.
 /// - `include_sticker_count` (`bool`) - Whether to include the number of stickers on the message.
+/// - `include_stickers` (`bool`) - Whether to include which stickers are on the message.
 /// - `include_mention_count` (`bool`) - Whether to include the number of mentions on the message.
+/// - `include_mentioned_users` (`bool`) - Whether to include which users the message mentions.
 /// - `include_reactions` (`bool`) - Whether to include the reactions on the message.
+/// - `include_reactors` (`bool`) - Whether to include who reacted to the message. Needs `include_reactions`, and makes scans slower.
 /// - `include_reply_to_id` (`bool`) - Whether to include the ID of the replied-to message.
 /// - `include_thread_info` (`bool`) - Whether to include information about the thread the message was sent in.
 /// - `include_forum_info` (`bool`) - Whether to include information about the forum the message was sent in.
@@ -172,8 +175,11 @@ pub struct FieldConfig {
     pub include_attachment_metadata: bool,
     pub include_embed_count: bool,
     pub include_sticker_count: bool,
+    pub include_stickers: bool,
     pub include_mention_count: bool,
+    pub include_mentioned_users: bool,
     pub include_reactions: bool,
+    pub include_reactors: bool,
     pub include_reply_to_id: bool,
     pub include_thread_info: bool,
     pub include_forum_info: bool,
@@ -193,8 +199,11 @@ impl FieldConfig {
     /// * include_attachment_metadata: false
     /// * include_embed_count: true
     /// * include_sticker_count: true
+    /// * include_stickers: false
     /// * include_mention_count: false
+    /// * include_mentioned_users: false
     /// * include_reactions: true
+    /// * include_reactors: false
     /// * include_reply_to_id: false
     /// * include_thread_info: false
     /// * include_forum_info: false
@@ -215,8 +224,11 @@ impl FieldConfig {
             include_attachment_metadata: false,
             include_embed_count: true,
             include_sticker_count: true,
+            include_stickers: false,
             include_mention_count: false,
+            include_mentioned_users: false,
             include_reactions: true,
+            include_reactors: false,
             include_reply_to_id: false,
             include_thread_info: false,
             include_forum_info: false,
@@ -237,8 +249,11 @@ impl FieldConfig {
     /// * include_attachment_metadata: true
     /// * include_embed_count: true
     /// * include_sticker_count: true
+    /// * include_stickers: false
     /// * include_mention_count: true
+    /// * include_mentioned_users: false
     /// * include_reactions: true
+    /// * include_reactors: false
     /// * include_reply_to_id: true
     /// * include_thread_info: false
     /// * include_forum_info: false
@@ -259,8 +274,11 @@ impl FieldConfig {
             include_attachment_metadata: true,
             include_embed_count: true,
             include_sticker_count: true,
+            include_stickers: false,
             include_mention_count: true,
+            include_mentioned_users: false,
             include_reactions: true,
+            include_reactors: false,
             include_reply_to_id: true,
             include_thread_info: false,
             include_forum_info: false,
@@ -285,8 +303,11 @@ impl FieldConfig {
             include_attachment_metadata: true,
             include_embed_count: true,
             include_sticker_count: true,
+            include_stickers: true,
             include_mention_count: true,
+            include_mentioned_users: true,
             include_reactions: true,
+            include_reactors: true,
             include_reply_to_id: true,
             include_thread_info: true,
             include_forum_info: true,
@@ -390,6 +411,22 @@ impl GuildConfig {
             FilterMode::Blacklist => &self.blacklist,
             FilterMode::Whitelist => &self.whitelist,
         }
+    }
+
+    /// Check if a user is on the blacklist while it's in use.
+    ///
+    /// Nothing is stored about them, even on the messages of others.
+    ///
+    /// # Arguments
+    ///
+    /// - `user` (`UserId`) - The user.
+    ///
+    /// # Returns
+    ///
+    /// - `bool` - Whether they're blocked. Blocked roles aren't checked.
+    pub fn blocks_user(&self, user: UserId) -> bool {
+        self.filter_mode == FilterMode::Blacklist
+            && self.blacklist.users.contains(&user)
     }
 
     /// Get the settings that decide which messages are logged, as text.
@@ -698,8 +735,11 @@ mod tests {
                 include_attachment_metadata: false,
                 include_embed_count: false,
                 include_sticker_count: false,
+                include_stickers: false,
                 include_mention_count: false,
+                include_mentioned_users: false,
                 include_reactions: false,
+                include_reactors: false,
                 include_reply_to_id: false,
                 include_thread_info: true,
                 include_forum_info: true,

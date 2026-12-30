@@ -1,12 +1,15 @@
 //! Storing messages.
 
 use chrono::{DateTime, Utc};
-use serenity::all::{AttachmentId, ChannelId, MessageId, UserId};
+use serenity::all::{AttachmentId, ChannelId, MessageId, StickerId};
 use sqlx::{SqliteConnection, SqlitePool};
 
 use crate::{
     config::guild_config::GuildConfig,
-    db::scan_state::{self, Checkpoint},
+    db::{
+        names::{UserRow, store_user},
+        scan_state::{self, Checkpoint},
+    },
 };
 
 /// A message as stored in a guild's database.
@@ -15,7 +18,7 @@ use crate::{
 ///
 /// - `id` (`MessageId`) - The message's ID.
 /// - `channel_id` (`ChannelId`) - The channel, or the parent channel if sent in a thread.
-/// - `author_id` (`UserId`) - The author's ID.
+/// - `author` (`UserRow`) - The author.
 /// - `created_at` (`DateTime<Utc>`) - When the message was sent.
 /// - `kind` (`u8`) - Discord's numeric message type.
 /// - `is_bot` (`bool`) - Whether the author is a bot.
@@ -25,7 +28,7 @@ use crate::{
 pub struct MessageRow {
     pub id: MessageId,
     pub channel_id: ChannelId,
-    pub author_id: UserId,
+    pub author: UserRow,
     pub created_at: DateTime<Utc>,
     pub kind: u8,
     pub is_bot: bool,
@@ -51,7 +54,10 @@ pub struct MessageRow {
 /// - `has_link` (`Option<bool>`) - Whether the text contains a link.
 /// - `attachments` (`Option<Vec<AttachmentRow>>`) - Metadata of the attachments.
 /// - `reactions` (`Option<Vec<EmojiCount>>`) - The reactions on the message.
+/// - `reactors` (`Option<Vec<ReactorRow>>`) - Who reacted to the message.
 /// - `emojis` (`Option<Vec<EmojiCount>>`) - The emojis used in the text.
+/// - `mentions` (`Option<Vec<UserRow>>`) - The users mentioned by the message.
+/// - `stickers` (`Option<Vec<StickerRow>>`) - The stickers on the message.
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
 pub struct MessageFields {
     pub thread_id: Option<ChannelId>,
@@ -69,7 +75,10 @@ pub struct MessageFields {
 
     pub attachments: Option<Vec<AttachmentRow>>,
     pub reactions: Option<Vec<EmojiCount>>,
+    pub reactors: Option<Vec<ReactorRow>>,
     pub emojis: Option<Vec<EmojiCount>>,
+    pub mentions: Option<Vec<UserRow>>,
+    pub stickers: Option<Vec<StickerRow>>,
 }
 
 /// Metadata of an attachment.
@@ -84,6 +93,32 @@ pub struct AttachmentRow {
     pub id: AttachmentId,
     pub content_type: Option<String>,
     pub size: u32,
+}
+
+/// A sticker on a message.
+///
+/// # Fields
+///
+/// - `id` (`StickerId`) - The sticker's ID.
+/// - `name` (`String`) - The sticker's name.
+/// - `format` (`u8`) - Discord's numeric file format.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct StickerRow {
+    pub id: StickerId,
+    pub name: String,
+    pub format: u8,
+}
+
+/// Someone who reacted to a message.
+///
+/// # Fields
+///
+/// - `emoji` (`String`) - The emoji itself, or the ID of a custom emoji.
+/// - `user` (`UserRow`) - Who reacted with it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ReactorRow {
+    pub emoji: String,
+    pub user: UserRow,
 }
 
 /// How many times an emoji was used on or in a message.
@@ -186,6 +221,27 @@ pub async fn store_messages(
     Ok(counts)
 }
 
+/// Check if a message is already stored.
+///
+/// # Arguments
+///
+/// - `pool` (`&SqlitePool`) - The guild's database.
+/// - `id` (`MessageId`) - The message.
+///
+/// # Returns
+///
+/// - `sqlx::Result<bool>` - Whether it's stored.
+///
+/// # Errors
+///
+/// * If the database cannot be read.
+pub async fn is_stored(pool: &SqlitePool, id: MessageId) -> sqlx::Result<bool> {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM messages WHERE id = ?)")
+        .bind(to_db_id(id))
+        .fetch_one(pool)
+        .await
+}
+
 /// What happened to a message that was to be stored.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Stored {
@@ -200,7 +256,10 @@ pub(super) async fn store_message(
     message: &MessageRow,
     on_duplicate: OnDuplicate,
 ) -> sqlx::Result<Stored> {
-    if insert_message(conn, message).await? {
+    let is_new = insert_message(conn, message).await?;
+    // names can change, so this isn't skipped along with the message
+    store_user(conn, &message.author, message.id).await?;
+    if is_new {
         store_related(conn, message.id, &message.fields).await?;
         Ok(Stored::Inserted)
     } else if on_duplicate == OnDuplicate::Update {
@@ -232,7 +291,7 @@ async fn insert_message(
     )
     .bind(to_db_id(message.id))
     .bind(to_db_id(message.channel_id))
-    .bind(to_db_id(message.author_id))
+    .bind(to_db_id(message.author.id))
     .bind(message.created_at.timestamp_millis())
     .bind(message.kind)
     .bind(message.is_bot)
@@ -300,15 +359,15 @@ pub(super) async fn update_message(
     Ok(())
 }
 
-/// Store a message's attachments, reactions, and emojis, replacing stored ones.
+/// Store what a message has a varying number of, replacing what's stored.
 ///
 /// Those that aren't collected are left as they are.
 async fn store_related(
     conn: &mut SqliteConnection,
-    id: MessageId,
+    message: MessageId,
     fields: &MessageFields,
 ) -> sqlx::Result<()> {
-    let id = to_db_id(id);
+    let id = to_db_id(message);
 
     if let Some(attachments) = &fields.attachments {
         sqlx::query("DELETE FROM message_attachments WHERE message_id = ?")
@@ -356,6 +415,74 @@ async fn store_related(
                 .await?;
         }
     }
+
+    if let Some(mentions) = &fields.mentions {
+        sqlx::query("DELETE FROM message_mentions WHERE message_id = ?")
+            .bind(id)
+            .execute(&mut *conn)
+            .await?;
+        for user in mentions {
+            store_user(conn, user, message).await?;
+            sqlx::query(
+                "INSERT INTO message_mentions (message_id, user_id)
+                VALUES (?, ?) ON CONFLICT DO NOTHING",
+            )
+            .bind(id)
+            .bind(to_db_id(user.id))
+            .execute(&mut *conn)
+            .await?;
+        }
+    }
+
+    if let Some(stickers) = &fields.stickers {
+        sqlx::query("DELETE FROM message_stickers WHERE message_id = ?")
+            .bind(id)
+            .execute(&mut *conn)
+            .await?;
+        for sticker in stickers {
+            sqlx::query(
+                "INSERT INTO message_stickers
+                    (message_id, sticker_id, name, format)
+                VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING",
+            )
+            .bind(id)
+            .bind(to_db_id(sticker.id))
+            .bind(&sticker.name)
+            .bind(sticker.format)
+            .execute(&mut *conn)
+            .await?;
+        }
+    }
+
+    if let Some(reactors) = &fields.reactors {
+        sqlx::query("DELETE FROM message_reactors WHERE message_id = ?")
+            .bind(id)
+            .execute(&mut *conn)
+            .await?;
+        for reactor in reactors {
+            store_reactor(conn, message, reactor).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Store who reacted to a message. Does nothing if the message isn't stored.
+pub(super) async fn store_reactor(
+    conn: &mut SqliteConnection,
+    message: MessageId,
+    reactor: &ReactorRow,
+) -> sqlx::Result<()> {
+    store_user(conn, &reactor.user, message).await?;
+    sqlx::query(
+        "INSERT INTO message_reactors (message_id, emoji, user_id)
+        SELECT id, ?, ? FROM messages WHERE id = ?
+        ON CONFLICT DO NOTHING",
+    )
+    .bind(&reactor.emoji)
+    .bind(to_db_id(reactor.user.id))
+    .bind(to_db_id(message))
+    .execute(conn)
+    .await?;
     Ok(())
 }
 
@@ -366,6 +493,7 @@ pub(super) fn to_db_id(id: impl Into<u64>) -> i64 {
 
 #[cfg(test)]
 mod tests {
+    use serenity::all::UserId;
     use sqlx::Row;
     use tempfile::{TempDir, tempdir};
 
@@ -378,11 +506,22 @@ mod tests {
         (dir, pool)
     }
 
+    fn user(id: u64) -> UserRow {
+        UserRow {
+            id: UserId::new(id),
+            username: format!("user{id}"),
+            global_name: None,
+            is_bot: false,
+            avatar: None,
+            member: None,
+        }
+    }
+
     fn minimal(id: u64) -> MessageRow {
         MessageRow {
             id: MessageId::new(id),
             channel_id: ChannelId::new(2),
-            author_id: UserId::new(3),
+            author: user(3),
             created_at: "2026-01-01T00:00:00.123Z".parse().unwrap(),
             kind: 0,
             is_bot: false,
@@ -423,7 +562,17 @@ mod tests {
                     emoji("👍", None, 2),
                     emoji("175928847299117063", Some("blob"), 1),
                 ]),
+                reactors: Some(vec![ReactorRow {
+                    emoji: "👍".into(),
+                    user: user(11),
+                }]),
                 emojis: Some(vec![emoji("👋", None, 1)]),
+                mentions: Some(vec![user(12), user(13)]),
+                stickers: Some(vec![StickerRow {
+                    id: StickerId::new(14),
+                    name: "wave".into(),
+                    format: 1,
+                }]),
             },
             ..minimal(id)
         }
@@ -465,6 +614,16 @@ mod tests {
             UNION ALL
             SELECT json_array('e', message_id, emoji, emoji_name, count)
             FROM message_emojis
+            UNION ALL
+            SELECT json_array('p', message_id, emoji, user_id)
+            FROM message_reactors
+            UNION ALL
+            SELECT json_array('m', message_id, user_id) FROM message_mentions
+            UNION ALL
+            SELECT json_array('s', message_id, sticker_id, name, format)
+            FROM message_stickers
+            UNION ALL
+            SELECT json_array('u', id, username) FROM users
             ORDER BY 1",
         )
         .fetch_all(pool)
@@ -534,6 +693,18 @@ mod tests {
             count(&pool, "SELECT COUNT(*) FROM message_emojis").await,
             1
         );
+        let stored = dump(&pool).await;
+        for expected in [
+            format!(r#"["p",{id},"👍",11]"#),
+            format!(r#"["m",{id},12]"#),
+            format!(r#"["m",{id},13]"#),
+            format!(r#"["s",{id},14,"wave",1]"#),
+            r#"["u",3,"user3"]"#.into(),
+            r#"["u",11,"user11"]"#.into(),
+            r#"["u",12,"user12"]"#.into(),
+        ] {
+            assert!(stored.contains(&expected), "{expected}");
+        }
         pool.close().await;
     }
 
@@ -706,7 +877,10 @@ mod tests {
             &pool,
             "SELECT (SELECT COUNT(*) FROM message_attachments)
                 + (SELECT COUNT(*) FROM message_reactions)
-                + (SELECT COUNT(*) FROM message_emojis)",
+                + (SELECT COUNT(*) FROM message_emojis)
+                + (SELECT COUNT(*) FROM message_reactors)
+                + (SELECT COUNT(*) FROM message_mentions)
+                + (SELECT COUNT(*) FROM message_stickers)",
         )
         .await;
         assert_eq!(left, 0);

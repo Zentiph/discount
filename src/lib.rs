@@ -13,6 +13,7 @@ pub mod extract;
 pub mod filters;
 pub mod logging;
 pub mod scan;
+pub mod structure;
 
 /// The global app state, which can be passed to handlers.
 ///

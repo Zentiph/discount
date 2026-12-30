@@ -5,5 +5,6 @@
 pub mod guild_db;
 pub mod manager;
 pub mod messages;
+pub mod names;
 pub mod scan_state;
 pub mod writer;

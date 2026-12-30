@@ -14,15 +14,19 @@ use std::{
 
 use chrono::Utc;
 use serenity::all::{Context, Guild, GuildId};
+use sqlx::SqlitePool;
 use tokio::{sync::Semaphore, task::JoinHandle};
 use tracing::{debug, error, info, warn};
 
 use crate::{
     AppState,
+    bot::convert,
     config::guild_config::GuildConfig,
     db::{
         messages::{OnDuplicate, StoreCounts},
+        names::{save_member, users_to_check},
         scan_state::begin_scan,
+        writer::WriteOp,
     },
     scan::{
         channel::{ScanError, ScanSettings, scan_channel},
@@ -165,6 +169,10 @@ async fn scan_guild(
     let found = history
         .find_targets(guild, bot, config, &settings.intervals)
         .await?;
+    if !found.threads.is_empty() {
+        let op = WriteOp::Channels(found.threads);
+        state.writers.send(guild.id, op).await;
+    }
     let (targets, mut skipped) = (found.targets, found.skipped);
     info!(
         "Scanning {} channels and threads in '{name}'",
@@ -191,6 +199,10 @@ async fn scan_guild(
         }
     }
 
+    if let Err(e) = update_members(&history, &settings.pool, refresh).await {
+        warn!("Could not look up every member of '{name}': {e}");
+    }
+
     info!(
         "Finished scanning '{name}': {} new messages, {} updated",
         total.inserted, total.updated
@@ -201,6 +213,21 @@ async fn scan_guild(
             skipped.len(),
             skipped.join(", ")
         );
+    }
+    Ok(())
+}
+
+/// Look up the nicknames and join dates of stored users, which messages from
+/// history don't come with.
+async fn update_members(
+    history: &DiscordHistory,
+    pool: &SqlitePool,
+    all: bool,
+) -> Result<(), ScanError> {
+    for user in users_to_check(pool, all).await? {
+        let member = history.member(user).await?;
+        let row = member.as_ref().map(convert::member_row);
+        save_member(pool, user, row.as_ref()).await?;
     }
     Ok(())
 }
