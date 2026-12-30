@@ -384,17 +384,20 @@ impl GuildConfig {
     /// # Arguments
     ///
     /// - `&self` (`GuildConfig`) - The config to check.
+    /// - `section` (`&str`) - The section of the config file to mention.
     /// - `now` (`DateTime<Utc>`) - The time to resolve relative times with.
-    pub fn warn_unusable_time_ranges(&self, now: DateTime<Utc>) {
+    pub fn warn_unusable_time_ranges(&self, section: &str, now: DateTime<Utc>) {
         for range in &self.time_ranges {
             let name = range.name();
             match range.is_empty(now, self.timezone) {
                 Ok(false) => {}
                 Ok(true) => warn!(
-                    "Time range '{name}' matches nothing: its end is before its start (it may have expired)"
+                    "Time range '{name}' in [{section}] matches nothing: its end is before its start (it may have expired)"
                 ),
                 Err(e) => {
-                    warn!("Time range '{name}' cannot be resolved: {e}");
+                    warn!(
+                        "Time range '{name}' in [{section}] cannot be resolved: {e}"
+                    );
                 }
             }
         }
