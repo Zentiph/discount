@@ -1,0 +1,430 @@
+//! Storing messages.
+
+use chrono::{DateTime, Utc};
+use serenity::all::{AttachmentId, ChannelId, MessageId, UserId};
+use sqlx::{SqliteConnection, SqlitePool};
+
+/// A message as stored in a guild's database.
+///
+/// Optional fields are `None` (or empty) if they're not collected.
+///
+/// # Fields
+///
+/// - `id` (`MessageId`) - The message's ID.
+/// - `channel_id` (`ChannelId`) - The channel, or the parent channel if sent in a thread.
+/// - `author_id` (`UserId`) - The author's ID.
+/// - `created_at` (`DateTime<Utc>`) - When the message was sent.
+/// - `kind` (`u8`) - Discord's numeric message type.
+/// - `is_bot` (`bool`) - Whether the author is a bot.
+/// - `is_webhook` (`bool`) - Whether the author is a webhook.
+/// - `thread_id` (`Option<ChannelId>`) - The thread or forum post, if sent in one.
+/// - `reply_to_id` (`Option<MessageId>`) - The message this replies to.
+/// - `edited_at` (`Option<DateTime<Utc>>`) - When the message was last edited.
+/// - `deleted_at` (`Option<DateTime<Utc>>`) - When the message was deleted.
+/// - `content` (`Option<String>`) - The message's text.
+/// - `char_count` (`Option<u32>`) - The number of characters in the text.
+/// - `word_count` (`Option<u32>`) - The number of words in the text.
+/// - `attachment_count` (`Option<u32>`) - The number of attachments.
+/// - `embed_count` (`Option<u32>`) - The number of embeds.
+/// - `sticker_count` (`Option<u32>`) - The number of stickers.
+/// - `mention_count` (`Option<u32>`) - The number of mentions.
+/// - `has_link` (`Option<bool>`) - Whether the text contains a link.
+/// - `attachments` (`Vec<AttachmentRow>`) - Metadata of the attachments.
+/// - `reactions` (`Vec<EmojiCount>`) - The reactions on the message.
+/// - `emojis` (`Vec<EmojiCount>`) - The emojis used in the text.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct MessageRow {
+    pub id: MessageId,
+    pub channel_id: ChannelId,
+    pub author_id: UserId,
+    pub created_at: DateTime<Utc>,
+    pub kind: u8,
+    pub is_bot: bool,
+    pub is_webhook: bool,
+
+    pub thread_id: Option<ChannelId>,
+    pub reply_to_id: Option<MessageId>,
+    pub edited_at: Option<DateTime<Utc>>,
+    pub deleted_at: Option<DateTime<Utc>>,
+    pub content: Option<String>,
+    pub char_count: Option<u32>,
+    pub word_count: Option<u32>,
+    pub attachment_count: Option<u32>,
+    pub embed_count: Option<u32>,
+    pub sticker_count: Option<u32>,
+    pub mention_count: Option<u32>,
+    pub has_link: Option<bool>,
+
+    pub attachments: Vec<AttachmentRow>,
+    pub reactions: Vec<EmojiCount>,
+    pub emojis: Vec<EmojiCount>,
+}
+
+/// Metadata of an attachment.
+///
+/// # Fields
+///
+/// - `id` (`AttachmentId`) - The attachment's ID.
+/// - `content_type` (`Option<String>`) - The media type, if Discord knows it.
+/// - `size` (`u32`) - The size in bytes.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct AttachmentRow {
+    pub id: AttachmentId,
+    pub content_type: Option<String>,
+    pub size: u32,
+}
+
+/// How many times an emoji was used on or in a message.
+///
+/// # Fields
+///
+/// - `emoji` (`String`) - The emoji itself, or the ID of a custom emoji.
+/// - `name` (`Option<String>`) - The name of a custom emoji.
+/// - `count` (`u32`) - The number of uses.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct EmojiCount {
+    pub emoji: String,
+    pub name: Option<String>,
+    pub count: u32,
+}
+
+/// Store messages in a single transaction, skipping any already stored.
+///
+/// # Arguments
+///
+/// - `pool` (`&SqlitePool`) - The guild's database.
+/// - `messages` (`&[MessageRow]`) - The messages to store.
+///
+/// # Returns
+///
+/// - `sqlx::Result<usize>` - The number of messages that were new.
+///
+/// # Errors
+///
+/// * If the database cannot be written to. Nothing is stored in this case.
+pub async fn insert_messages(
+    pool: &SqlitePool,
+    messages: &[MessageRow],
+) -> sqlx::Result<usize> {
+    let mut tx = pool.begin().await?;
+    let mut inserted = 0;
+    for message in messages {
+        if insert_message(&mut tx, message).await? {
+            inserted += 1;
+        }
+    }
+    tx.commit().await?;
+    Ok(inserted)
+}
+
+/// Store one message and its related rows, unless it's already stored.
+///
+/// # Returns
+///
+/// - `sqlx::Result<bool>` - Whether the message was new.
+async fn insert_message(
+    conn: &mut SqliteConnection,
+    message: &MessageRow,
+) -> sqlx::Result<bool> {
+    let id = to_db_id(message.id);
+    let result = sqlx::query(
+        "INSERT INTO messages (
+            id, channel_id, author_id, created_at, kind, is_bot, is_webhook,
+            thread_id, reply_to_id, edited_at, deleted_at, content, char_count,
+            word_count, attachment_count, embed_count, sticker_count,
+            mention_count, has_link
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (id) DO NOTHING",
+    )
+    .bind(id)
+    .bind(to_db_id(message.channel_id))
+    .bind(to_db_id(message.author_id))
+    .bind(message.created_at.timestamp_millis())
+    .bind(message.kind)
+    .bind(message.is_bot)
+    .bind(message.is_webhook)
+    .bind(message.thread_id.map(to_db_id))
+    .bind(message.reply_to_id.map(to_db_id))
+    .bind(message.edited_at.map(|t| t.timestamp_millis()))
+    .bind(message.deleted_at.map(|t| t.timestamp_millis()))
+    .bind(message.content.as_deref())
+    .bind(message.char_count)
+    .bind(message.word_count)
+    .bind(message.attachment_count)
+    .bind(message.embed_count)
+    .bind(message.sticker_count)
+    .bind(message.mention_count)
+    .bind(message.has_link)
+    .execute(&mut *conn)
+    .await?;
+
+    if result.rows_affected() == 0 {
+        return Ok(false);
+    }
+
+    for attachment in &message.attachments {
+        sqlx::query(
+            "INSERT INTO message_attachments (id, message_id, content_type, size)
+            VALUES (?, ?, ?, ?)",
+        )
+        .bind(to_db_id(attachment.id))
+        .bind(id)
+        .bind(attachment.content_type.as_deref())
+        .bind(attachment.size)
+        .execute(&mut *conn)
+        .await?;
+    }
+
+    for (sql, counts) in [
+        (
+            "INSERT INTO message_reactions (message_id, emoji, emoji_name, count)
+            VALUES (?, ?, ?, ?)",
+            &message.reactions,
+        ),
+        (
+            "INSERT INTO message_emojis (message_id, emoji, emoji_name, count)
+            VALUES (?, ?, ?, ?)",
+            &message.emojis,
+        ),
+    ] {
+        for count in counts {
+            sqlx::query(sql)
+                .bind(id)
+                .bind(&count.emoji)
+                .bind(count.name.as_deref())
+                .bind(count.count)
+                .execute(&mut *conn)
+                .await?;
+        }
+    }
+    Ok(true)
+}
+
+/// Convert a Discord ID to how it's stored, since SQLite integers are signed.
+fn to_db_id(id: impl Into<u64>) -> i64 {
+    id.into().cast_signed()
+}
+
+#[cfg(test)]
+mod tests {
+    use sqlx::Row;
+    use tempfile::{TempDir, tempdir};
+
+    use super::*;
+    use crate::db::guild_db;
+
+    async fn test_db() -> (TempDir, SqlitePool) {
+        let dir = tempdir().unwrap();
+        let pool = guild_db::open(&dir.path().join("1.db")).await.unwrap();
+        (dir, pool)
+    }
+
+    fn minimal(id: u64) -> MessageRow {
+        MessageRow {
+            id: MessageId::new(id),
+            channel_id: ChannelId::new(2),
+            author_id: UserId::new(3),
+            created_at: "2026-01-01T00:00:00.123Z".parse().unwrap(),
+            kind: 0,
+            is_bot: false,
+            is_webhook: false,
+            thread_id: None,
+            reply_to_id: None,
+            edited_at: None,
+            deleted_at: None,
+            content: None,
+            char_count: None,
+            word_count: None,
+            attachment_count: None,
+            embed_count: None,
+            sticker_count: None,
+            mention_count: None,
+            has_link: None,
+            attachments: vec![],
+            reactions: vec![],
+            emojis: vec![],
+        }
+    }
+
+    /// A message where every column has a different value.
+    fn full(id: u64) -> MessageRow {
+        let emoji = |emoji: &str, name: Option<&str>, count| EmojiCount {
+            emoji: emoji.into(),
+            name: name.map(Into::into),
+            count,
+        };
+        MessageRow {
+            kind: 19,
+            is_bot: true,
+            thread_id: Some(ChannelId::new(4)),
+            reply_to_id: Some(MessageId::new(5)),
+            edited_at: Some("2026-01-02T00:00:00Z".parse().unwrap()),
+            deleted_at: Some("2026-01-03T00:00:00Z".parse().unwrap()),
+            content: Some("hi 'there'; 👋".into()),
+            char_count: Some(13),
+            word_count: Some(6),
+            attachment_count: Some(7),
+            embed_count: Some(8),
+            sticker_count: Some(9),
+            mention_count: Some(10),
+            has_link: Some(false),
+            attachments: vec![AttachmentRow {
+                id: AttachmentId::new(id + 1),
+                content_type: Some("image/png".into()),
+                size: 1024,
+            }],
+            reactions: vec![
+                emoji("👍", None, 2),
+                emoji("175928847299117063", Some("blob"), 1),
+            ],
+            emojis: vec![emoji("👋", None, 1)],
+            ..minimal(id)
+        }
+    }
+
+    async fn count(pool: &SqlitePool, sql: &'static str) -> i64 {
+        sqlx::query_scalar(sql).fetch_one(pool).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn all_fields_are_stored() {
+        const ID: u64 = 1234567890123456789;
+        let (_dir, pool) = test_db().await;
+        assert_eq!(insert_messages(&pool, &[full(ID)]).await.unwrap(), 1);
+
+        let row = sqlx::query("SELECT * FROM messages")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        for (column, expected) in [
+            ("id", ID.cast_signed()),
+            ("channel_id", 2),
+            ("author_id", 3),
+            ("created_at", 1_767_225_600_123),
+            ("kind", 19),
+            ("is_bot", 1),
+            ("is_webhook", 0),
+            ("thread_id", 4),
+            ("reply_to_id", 5),
+            ("edited_at", 1_767_312_000_000),
+            ("deleted_at", 1_767_398_400_000),
+            ("char_count", 13),
+            ("word_count", 6),
+            ("attachment_count", 7),
+            ("embed_count", 8),
+            ("sticker_count", 9),
+            ("mention_count", 10),
+            ("has_link", 0),
+        ] {
+            assert_eq!(row.get::<i64, _>(column), expected, "{column}");
+        }
+        assert_eq!(row.get::<String, _>("content"), "hi 'there'; 👋");
+
+        let attachment: (i64, i64, String, i64) =
+            sqlx::query_as("SELECT * FROM message_attachments")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let id = ID.cast_signed();
+        assert_eq!(attachment, (id + 1, id, "image/png".into(), 1024));
+
+        let reactions: Vec<(i64, String, Option<String>, i64)> =
+            sqlx::query_as("SELECT * FROM message_reactions ORDER BY count")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            reactions,
+            [
+                (id, "175928847299117063".into(), Some("blob".into()), 1),
+                (id, "👍".into(), None, 2),
+            ]
+        );
+        assert_eq!(
+            count(&pool, "SELECT COUNT(*) FROM message_emojis").await,
+            1
+        );
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn uncollected_fields_are_null() {
+        let (_dir, pool) = test_db().await;
+        insert_messages(&pool, &[minimal(1)]).await.unwrap();
+
+        let row = sqlx::query("SELECT * FROM messages")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        for column in [
+            "thread_id",
+            "reply_to_id",
+            "edited_at",
+            "deleted_at",
+            "content",
+            "char_count",
+            "word_count",
+            "attachment_count",
+            "embed_count",
+            "sticker_count",
+            "mention_count",
+            "has_link",
+        ] {
+            assert!(
+                row.try_get_raw(column).is_ok_and(|v| {
+                    use sqlx::ValueRef;
+                    v.is_null()
+                }),
+                "{column}"
+            );
+        }
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn messages_are_never_stored_twice() {
+        let (_dir, pool) = test_db().await;
+        let first = [full(100), full(200), full(100)];
+        assert_eq!(insert_messages(&pool, &first).await.unwrap(), 2);
+        let second = [full(200), full(300)];
+        assert_eq!(insert_messages(&pool, &second).await.unwrap(), 1);
+
+        assert_eq!(count(&pool, "SELECT COUNT(*) FROM messages").await, 3);
+        assert_eq!(
+            count(&pool, "SELECT COUNT(*) FROM message_reactions").await,
+            6
+        );
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn failed_batch_stores_nothing() {
+        let (_dir, pool) = test_db().await;
+        let mut bad = full(200);
+        // the same emoji can't be counted twice
+        bad.emojis.push(bad.emojis[0].clone());
+        assert!(insert_messages(&pool, &[full(100), bad]).await.is_err());
+        assert_eq!(count(&pool, "SELECT COUNT(*) FROM messages").await, 0);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn deleting_a_message_deletes_related_rows() {
+        let (_dir, pool) = test_db().await;
+        insert_messages(&pool, &[full(100)]).await.unwrap();
+        sqlx::query("DELETE FROM messages")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let left = count(
+            &pool,
+            "SELECT (SELECT COUNT(*) FROM message_attachments)
+                + (SELECT COUNT(*) FROM message_reactions)
+                + (SELECT COUNT(*) FROM message_emojis)",
+        )
+        .await;
+        assert_eq!(left, 0);
+        pool.close().await;
+    }
+}

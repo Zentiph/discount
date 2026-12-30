@@ -16,6 +16,8 @@ use serenity::{Client, all::GatewayIntents};
 use tokio::signal;
 use tracing::{debug, error, info};
 
+// TODO: track other guild data optionally like members and their data
+
 const GLOBAL_CFG_FILENAME: &str = "discount.toml";
 
 /// The environment variables needed for a discount-backed bot to run.
