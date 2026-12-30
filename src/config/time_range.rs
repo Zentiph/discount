@@ -296,6 +296,8 @@ impl TimeRange {
 
     /// Resolve both bounds to concrete times, relative to `now`.
     ///
+    /// The end may be before the start, in which case the range is empty.
+    ///
     /// # Arguments
     ///
     /// - `&self` (`undefined`) - The `TimeRange` to resolve.
@@ -309,7 +311,6 @@ impl TimeRange {
     /// # Errors
     ///
     /// * If either of the times are out of range.
-    /// * If the end time is before the start time.
     pub fn resolve(
         &self,
         now: DateTime<Utc>,
@@ -324,14 +325,39 @@ impl TimeRange {
             .map(|b| b.resolve(now, tz, Edge::End))
             .transpose()?;
 
-        if let (Some(s), Some(e)) = (start, end)
-            && e < s
-        {
-            return Err(format!(
-                "A time range cannot have its end date before its start date (start: {s}, end: {e})"
-            ));
-        }
         Ok((start, end))
+    }
+
+    /// Get the name of this `TimeRange`.
+    ///
+    /// # Returns
+    ///
+    /// - `&str` - The name.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Checks if this `TimeRange` is empty, meaning its end is before its start.
+    ///
+    /// This can happen as time passes, like with a relative start and a fixed
+    /// end.
+    ///
+    /// # Arguments
+    ///
+    /// - `&self` (`TimeRange`) - The `TimeRange` to check.
+    /// - `now` (`DateTime<Utc>`) - The time to resolve relative to.
+    /// - `tz` (`Tz`) - The timezone to interpret local times in.
+    ///
+    /// # Returns
+    ///
+    /// - `Result<bool, String>` - The result of the check.
+    ///
+    /// # Errors
+    ///
+    /// * If this `TimeRange`'s times cannot be resolved.
+    pub fn is_empty(&self, now: DateTime<Utc>, tz: Tz) -> Result<bool, String> {
+        let (start, end) = self.resolve(now, tz)?;
+        Ok(matches!((start, end), (Some(s), Some(e)) if e < s))
     }
 
     /// Checks if a discord timestamp is within a this `TimeRange`.
@@ -438,6 +464,22 @@ mod tests {
         assert!(contains("2026-01-01T05:00:00Z"));
         assert!(contains("2026-01-02T04:59:59.999Z"));
         assert!(!contains("2026-01-02T05:00:00Z"));
+    }
+
+    #[test]
+    fn expired_mixed_range_is_empty() {
+        let range =
+            TimeRange::parse("r", Some("-7d"), Some("2026-01-10T00:00:00Z"))
+                .unwrap();
+        let ts = utc("2026-01-09T00:00:00Z").into();
+
+        let active = utc("2026-01-15T00:00:00Z");
+        assert_eq!(range.is_empty(active, UTC), Ok(false));
+        assert_eq!(range.contains(ts, active, UTC), Ok(true));
+
+        let expired = utc("2026-01-20T00:00:00Z");
+        assert_eq!(range.is_empty(expired, UTC), Ok(true));
+        assert_eq!(range.contains(ts, expired, UTC), Ok(false));
     }
 
     #[test]

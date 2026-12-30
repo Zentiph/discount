@@ -6,6 +6,7 @@ use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 use serenity::all::{ChannelId, RoleId, Timestamp, UserId};
+use tracing::warn;
 
 use crate::config::time_range::TimeRange;
 
@@ -341,6 +342,27 @@ impl GuildConfig {
         }
         Ok(false)
     }
+
+    /// Logs a warning for each time range that can't currently match anything.
+    ///
+    /// # Arguments
+    ///
+    /// - `&self` (`GuildConfig`) - The config to check.
+    /// - `now` (`DateTime<Utc>`) - The time to resolve relative times with.
+    pub fn warn_unusable_time_ranges(&self, now: DateTime<Utc>) {
+        for range in &self.time_ranges {
+            let name = range.name();
+            match range.is_empty(now, self.timezone) {
+                Ok(false) => {}
+                Ok(true) => warn!(
+                    "Time range '{name}' matches nothing: its end is before its start (it may have expired)"
+                ),
+                Err(e) => {
+                    warn!("Time range '{name}' cannot be resolved: {e}");
+                }
+            }
+        }
+    }
 }
 impl Default for GuildConfig {
     /// Creates a default `GuildConfig`.
@@ -457,6 +479,24 @@ mod tests {
                 .in_time_ranges(now.into(), now)
                 .unwrap()
         );
+    }
+
+    #[test]
+    fn expired_range_does_not_block_later_ranges() {
+        let config: GuildConfig = toml::from_str(
+            r#"
+            [[time_ranges]]
+            name = "expired"
+            start = "-7d"
+            end = "2026-01-10"
+            [[time_ranges]]
+            name = "active"
+            start = "-1d"
+            "#,
+        )
+        .unwrap();
+        let now: DateTime<Utc> = "2026-02-01T00:00:00Z".parse().unwrap();
+        assert_eq!(config.in_time_ranges(now.into(), now), Ok(true));
     }
 
     #[test]

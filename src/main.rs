@@ -3,6 +3,7 @@
 use std::{io::ErrorKind, sync::Arc};
 
 use anyhow::Context;
+use chrono::Utc;
 use discount::{
     AppState, bot::Bot, config::global_config::GlobalConfig,
     db::manager::DbManager, logging,
@@ -132,6 +133,9 @@ async fn main() -> anyhow::Result<()> {
     )?;
     debug!("Environment: {env:?}"); // safe since token is a SecretString
     debug!("Global config: {global_cfg:?}");
+    global_cfg
+        .default_guild_config
+        .warn_unusable_time_ranges(Utc::now());
 
     let token = env.discord_token.expose_secret();
     if token.is_empty() {
