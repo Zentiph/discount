@@ -2,4 +2,4 @@
 
 pub mod global_config;
 pub mod guild_config;
-mod time_range;
+pub mod time_range;

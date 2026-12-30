@@ -1,7 +1,84 @@
 //! Time range tools.
 
+use std::{fmt, str::FromStr};
+
 use chrono::{DateTime, Duration, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
+use serde_with::{DeserializeFromStr, SerializeDisplay};
+
+type MaybeTime = Option<DateTime<Utc>>;
+
+/// One end of a `TimeRange`.
+///
+/// # Variants
+///
+/// - `Absolute(DateTime<Utc>)` - A fixed point in time.
+/// - `Relative(TimeDelta)` - An offset from the current time. Negative means in the past.
+#[derive(
+    SerializeDisplay, DeserializeFromStr, Clone, Copy, PartialEq, Eq, Debug,
+)]
+pub enum TimeBound {
+    Absolute(DateTime<Utc>),
+    Relative(TimeDelta),
+}
+impl TimeBound {
+    /// Resolve to a concrete time, relative to `now`.
+    ///
+    /// # Arguments
+    ///
+    /// - `self` (`undefined`) - The `TimeBound` to resolve.
+    /// - `now` (`DateTime<Utc>`) - The relative time to resolve with.
+    ///
+    /// # Returns
+    ///
+    /// - `Result<DateTime<Utc>, String>` - The result of resolving.
+    ///
+    /// # Errors
+    ///
+    /// * If the relative time is out of range.
+    pub fn resolve(self, now: DateTime<Utc>) -> Result<DateTime<Utc>, String> {
+        match self {
+            Self::Absolute(dt) => Ok(dt),
+            Self::Relative(delta) => now
+                .checked_add_signed(delta)
+                .ok_or_else(|| format!("Relative time out of range: '{self}'")),
+        }
+    }
+}
+impl FromStr for TimeBound {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let trimmed = s.trim();
+
+        if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
+            return Ok(Self::Absolute(dt.with_timezone(&Utc)));
+        }
+
+        let (is_negative, duration_str) = match trimmed.strip_prefix('-') {
+            Some(rest) => (true, rest),
+            None => (false, trimmed.strip_prefix('+').unwrap_or(trimmed)),
+        };
+
+        let duration = humantime::parse_duration(duration_str)
+            .map_err(|_| format!("Unrecognized date or duration: '{s}'"))?;
+        let delta = TimeDelta::from_std(duration).map_err(|e| e.to_string())?;
+
+        Ok(Self::Relative(if is_negative { -delta } else { delta }))
+    }
+}
+impl fmt::Display for TimeBound {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Absolute(dt) => write!(f, "{}", dt.to_rfc3339()),
+            Self::Relative(delta) => {
+                let sign = if *delta < TimeDelta::zero() { '-' } else { '+' };
+                let duration = delta.abs().to_std().map_err(|_| fmt::Error)?;
+                write!(f, "{sign}{}", humantime::format_duration(duration))
+            }
+        }
+    }
+}
 
 /// A raw version of a `TimeRange` with no validation.
 ///
@@ -10,13 +87,13 @@ use serde::{Deserialize, Serialize};
 /// # Fields
 ///
 /// - `name` (`String`) - The name of the time range.
-/// - `start` (`Option<String>`) - The start of the span.
-/// - `end` (`Option<String>`) - The end of the span.
+/// - `start` (`Option<TimeBound>`) - The start of the span.
+/// - `end` (`Option<TimeBound>`) - The end of the span.
 #[derive(Deserialize)]
 struct RawTimeRange {
     name: String,
-    start: Option<String>,
-    end: Option<String>,
+    start: Option<TimeBound>,
+    end: Option<TimeBound>,
 }
 
 /// A range of time to look for data in.
@@ -24,18 +101,18 @@ struct RawTimeRange {
 /// # Fields
 ///
 /// - `name` (`String`) - The name of the time span.
-/// - `start` (`Option<DateTime<Utc>>`) - The start of the span (or `None` for no limit).
-/// - `end` (`Option<DateTime<Utc>>`) - The end of the span (or `None` for no limit).
+/// - `start` (`Option<TimeBound>`) - The start of the span (or `None` for no limit).
+/// - `end` (`Option<TimeBound>`) - The end of the span (or `None` for no limit).
 #[derive(Serialize, Deserialize, PartialEq, Eq, Debug)]
 #[serde(try_from = "RawTimeRange")]
 pub struct TimeRange {
     name: String,
 
     #[serde(default)]
-    start: Option<DateTime<Utc>>,
+    start: Option<TimeBound>,
 
     #[serde(default)]
-    end: Option<DateTime<Utc>>,
+    end: Option<TimeBound>,
 }
 impl TimeRange {
     /// Create a new `TimeRange`.
@@ -43,8 +120,8 @@ impl TimeRange {
     /// # Arguments
     ///
     /// - `name` (`&str`) - The name to describe the range.
-    /// - `start` (`Option<DateTime<Utc>>`) - The start date, or `None` for no limit.
-    /// - `end` (`Option<DateTime<Utc>>`) - The end date, or `None` for no limit.
+    /// - `start` (`Option<TimeBound>`) - The start date, or `None` for no limit.
+    /// - `end` (`Option<TimeBound>`) - The end date, or `None` for no limit.
     ///
     /// # Returns
     ///
@@ -55,19 +132,26 @@ impl TimeRange {
     /// * If the end date is sooner than the start date.
     fn new(
         name: &str,
-        start: Option<DateTime<Utc>>,
-        end: Option<DateTime<Utc>>,
+        start: Option<TimeBound>,
+        end: Option<TimeBound>,
     ) -> Result<Self, String> {
-        if let Some(start_time) = start
-            && let Some(end_time) = end
-            && (end_time - start_time) < TimeDelta::zero()
-        {
+        let reversed = match (start, end) {
+            (Some(TimeBound::Absolute(s)), Some(TimeBound::Absolute(e))) => {
+                e < s
+            }
+            (Some(TimeBound::Relative(s)), Some(TimeBound::Relative(e))) => {
+                e < s
+            }
+            _ => false,
+        };
+        if reversed {
             return Err(format!(
-                "A time range cannot have its end date before its start date (start: {start_time}, end: {end_time}"
+                "Time range '{name}' cannot have its end before its start"
             ));
-        }
+        };
+
         Ok(Self {
-            name: String::from(name),
+            name: name.to_owned(),
             start,
             end,
         })
@@ -129,7 +213,7 @@ impl TimeRange {
     ///
     /// # Returns
     ///
-    /// - `Result<TimeRange, String>` - The result of creating the `TimeRange`.
+    /// - `Result<Self, String>` - The result of creating the `TimeRange`.
     ///
     /// # Errors
     ///
@@ -139,22 +223,49 @@ impl TimeRange {
         name: &str,
         start: Option<&str>,
         end: Option<&str>,
-    ) -> Result<TimeRange, String> {
-        let (start_dt, end_dt) = (
-            start.map(Self::parse_datetime).transpose()?,
-            end.map(Self::parse_datetime).transpose()?,
-        );
-        Self::new(name, start_dt, end_dt)
+    ) -> Result<Self, String> {
+        Self::new(
+            name,
+            start.map(str::parse::<TimeBound>).transpose()?,
+            end.map(str::parse::<TimeBound>).transpose()?,
+        )
+    }
+
+    /// Resolve both bounds to concrete times, relative to `now`.
+    ///
+    /// # Arguments
+    ///
+    /// - `&self` (`undefined`) - The `TimeRange` to resolve.
+    /// - `now` (`DateTime<Utc>`) - The time to resolve relative to.
+    ///
+    /// # Returns
+    ///
+    /// - `Result<(MaybeTime, MaybeTime), String>` - The result of resolving.
+    ///
+    /// # Errors
+    ///
+    /// * If either of the relative times are out of range.
+    pub fn resolve(
+        &self,
+        now: DateTime<Utc>,
+    ) -> Result<(MaybeTime, MaybeTime), String> {
+        let start = self.start.map(|b| b.resolve(now)).transpose()?;
+        let end = self.end.map(|b| b.resolve(now)).transpose()?;
+
+        if let (Some(s), Some(e)) = (start, end)
+            && e < s
+        {
+            return Err(format!(
+                "A time range cannot have its end date before its start date (start: {s}, end: {e})"
+            ));
+        }
+        Ok((start, end))
     }
 }
 impl TryFrom<RawTimeRange> for TimeRange {
     type Error = String;
 
     fn try_from(value: RawTimeRange) -> Result<Self, Self::Error> {
-        TimeRange::parse(
-            &value.name,
-            value.start.as_deref(),
-            value.end.as_deref(),
-        )
+        Self::new(&value.name, value.start, value.end)
     }
 }
