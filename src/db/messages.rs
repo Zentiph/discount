@@ -4,7 +4,10 @@ use chrono::{DateTime, Utc};
 use serenity::all::{AttachmentId, ChannelId, MessageId, UserId};
 use sqlx::{SqliteConnection, SqlitePool};
 
-use crate::config::guild_config::GuildConfig;
+use crate::{
+    config::guild_config::GuildConfig,
+    db::scan_state::{self, Checkpoint},
+};
 
 /// A message as stored in a guild's database.
 ///
@@ -138,6 +141,12 @@ pub struct StoreCounts {
     pub inserted: usize,
     pub updated: usize,
 }
+impl std::ops::AddAssign for StoreCounts {
+    fn add_assign(&mut self, other: Self) {
+        self.inserted += other.inserted;
+        self.updated += other.updated;
+    }
+}
 
 /// Store messages in a single transaction.
 ///
@@ -146,6 +155,7 @@ pub struct StoreCounts {
 /// - `pool` (`&SqlitePool`) - The guild's database.
 /// - `messages` (`&[MessageRow]`) - The messages to store.
 /// - `on_duplicate` (`OnDuplicate`) - What to do with messages that are already stored.
+/// - `checkpoint` (`Option<Checkpoint>`) - The progress of a scan to save along with the messages.
 ///
 /// # Returns
 ///
@@ -158,6 +168,7 @@ pub async fn store_messages(
     pool: &SqlitePool,
     messages: &[MessageRow],
     on_duplicate: OnDuplicate,
+    checkpoint: Option<Checkpoint>,
 ) -> sqlx::Result<StoreCounts> {
     let mut tx = pool.begin().await?;
     let mut counts = StoreCounts::default();
@@ -167,6 +178,9 @@ pub async fn store_messages(
             Stored::Updated => counts.updated += 1,
             Stored::Skipped => {}
         }
+    }
+    if let Some(checkpoint) = checkpoint {
+        scan_state::save(&mut tx, checkpoint).await?;
     }
     tx.commit().await?;
     Ok(counts)
@@ -416,16 +430,17 @@ mod tests {
     }
 
     async fn store(pool: &SqlitePool, messages: &[MessageRow]) -> usize {
-        store_messages(pool, messages, OnDuplicate::Skip)
+        store_messages(pool, messages, OnDuplicate::Skip, None)
             .await
             .unwrap()
             .inserted
     }
 
     async fn update(pool: &SqlitePool, message: MessageRow) {
-        let counts = store_messages(pool, &[message], OnDuplicate::Update)
-            .await
-            .unwrap();
+        let counts =
+            store_messages(pool, &[message], OnDuplicate::Update, None)
+                .await
+                .unwrap();
         let expected = StoreCounts {
             inserted: 0,
             updated: 1,
@@ -648,10 +663,14 @@ mod tests {
     async fn updating_inserts_new_messages() {
         let (_dir, pool) = test_db().await;
         store(&pool, &[full(100)]).await;
-        let counts =
-            store_messages(&pool, &[full(100), full(200)], OnDuplicate::Update)
-                .await
-                .unwrap();
+        let counts = store_messages(
+            &pool,
+            &[full(100), full(200)],
+            OnDuplicate::Update,
+            None,
+        )
+        .await
+        .unwrap();
         let expected = StoreCounts {
             inserted: 1,
             updated: 1,
@@ -668,7 +687,8 @@ mod tests {
         let emojis = bad.fields.emojis.as_mut().unwrap();
         emojis.push(emojis[0].clone());
         let result =
-            store_messages(&pool, &[full(100), bad], OnDuplicate::Skip).await;
+            store_messages(&pool, &[full(100), bad], OnDuplicate::Skip, None)
+                .await;
         assert!(result.is_err());
         assert_eq!(count(&pool, "SELECT COUNT(*) FROM messages").await, 0);
         pool.close().await;

@@ -6,6 +6,7 @@ use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use serde::{Deserialize, Deserializer, Serialize};
 use serenity::all::{ChannelId, RoleId, Timestamp, UserId};
+use toml::{Table, Value};
 use tracing::warn;
 
 use crate::config::time_range::TimeRange;
@@ -379,6 +380,61 @@ impl GuildConfig {
         Ok(false)
     }
 
+    /// Get the list that's used in the current filter mode.
+    ///
+    /// # Returns
+    ///
+    /// - `&RuleSet` - The blacklist or whitelist.
+    pub fn active_list(&self) -> &RuleSet {
+        match self.filter_mode {
+            FilterMode::Blacklist => &self.blacklist,
+            FilterMode::Whitelist => &self.whitelist,
+        }
+    }
+
+    /// Get the settings that decide which messages are logged, as text.
+    ///
+    /// If this changes, messages that were skipped before may be wanted now.
+    ///
+    /// # Returns
+    ///
+    /// - `Result<String, String>` - The settings. Equal ones always give the same text.
+    ///
+    /// # Errors
+    ///
+    /// * If an ID is too high to be written as TOML.
+    pub fn scan_fingerprint(&self) -> Result<String, String> {
+        fn sort_ids(value: &mut Value) {
+            match value {
+                Value::Array(items) => {
+                    // sets of IDs are in random order
+                    if items.iter().all(Value::is_integer) {
+                        items.sort_by_key(Value::as_integer);
+                    }
+                    items.iter_mut().for_each(sort_ids);
+                }
+                Value::Table(table) => {
+                    table.iter_mut().for_each(|(_, value)| sort_ids(value));
+                }
+                _ => {}
+            }
+        }
+
+        let mut settings = Table::new();
+        for (key, value) in [
+            ("timezone", Value::try_from(self.timezone)),
+            ("time_ranges", Value::try_from(&self.time_ranges)),
+            ("filter_mode", Value::try_from(&self.filter_mode)),
+            ("list", Value::try_from(self.active_list())),
+            ("filters", Value::try_from(&self.filters)),
+        ] {
+            let mut value = value.map_err(|e| e.to_string())?;
+            sort_ids(&mut value);
+            settings.insert(key.to_owned(), value);
+        }
+        Ok(settings.to_string())
+    }
+
     /// Logs a warning for each time range that can't currently match anything.
     ///
     /// # Arguments
@@ -698,6 +754,35 @@ mod tests {
         .unwrap();
         let now: DateTime<Utc> = "2026-02-01T00:00:00Z".parse().unwrap();
         assert_eq!(config.in_time_ranges(now.into(), now), Ok(true));
+    }
+
+    #[test]
+    fn fingerprint_changes_with_what_is_logged() {
+        let fingerprint = |raw: &str| {
+            let config: GuildConfig = toml::from_str(raw).unwrap();
+            config.scan_fingerprint().unwrap()
+        };
+        let base = "[blacklist]\nusers = [1, 2, 3, 4, 5, 6, 7, 8]";
+        for _ in 0..20 {
+            assert_eq!(fingerprint(base), fingerprint(base));
+        }
+        // none of these affect which messages are logged
+        for same in [
+            "update_on_rescan = true",
+            "[whitelist]\nusers = [1]",
+            "[fields]\ninclude_content = true",
+        ] {
+            assert_eq!(fingerprint(same), fingerprint(""), "{same}");
+        }
+        for different in [
+            base,
+            "timezone = \"Asia/Tokyo\"",
+            "filter_mode = \"Whitelist\"",
+            "[filters]\ninclude_bots = true",
+            "[[time_ranges]]\nname = \"a\"\nstart = \"-7d\"",
+        ] {
+            assert_ne!(fingerprint(different), fingerprint(""), "{different}");
+        }
     }
 
     #[test]

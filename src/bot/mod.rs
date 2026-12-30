@@ -102,7 +102,7 @@ impl EventHandler for Bot {
     // sent for every guild after connecting, and when joining a new one
     async fn guild_create(
         &self,
-        _ctx: Context,
+        ctx: Context,
         guild: Guild,
         _is_new: Option<bool>,
     ) {
@@ -112,7 +112,11 @@ impl EventHandler for Bot {
             return;
         }
         match self.state.db_manager.get(id).await {
-            Ok(_) => info!("Opened database of guild '{name}' ({id})"),
+            Ok(_) => {
+                info!("Opened database of guild '{name}' ({id})");
+                let state = Arc::clone(&self.state);
+                self.state.scanner.start(state, ctx, guild);
+            }
             Err(e) => {
                 error!("Failed to open database of guild '{name}' ({id}): {e}");
             }
@@ -128,6 +132,7 @@ impl EventHandler for Bot {
         // an unavailable guild is only having an outage
         if !incomplete.unavailable {
             let id = incomplete.id;
+            self.state.scanner.stop(id).await;
             self.state.writers.close(id).await;
             self.state.db_manager.close(id).await;
             info!("Left guild {id}, its database is kept");
@@ -152,10 +157,7 @@ impl EventHandler for Bot {
         match should_log(&info, config, Utc::now()) {
             Ok(true) => {
                 let row = extract(&message, &info.location, &config.fields);
-                let op = WriteOp::Insert {
-                    row: Box::new(row),
-                    sent_in: channel,
-                };
+                let op = WriteOp::Insert(Box::new(row));
                 self.state.writers.send(guild, op).await;
             }
             Ok(false) => {}

@@ -106,7 +106,7 @@ mod tests {
 
         let pool = open(&path).await.unwrap();
         let last: i64 = sqlx::query_scalar(
-            "SELECT last_logged_message_id FROM channel_sync_state",
+            "SELECT scanned_through_id FROM channel_sync_state",
         )
         .fetch_one(&pool)
         .await

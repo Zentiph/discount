@@ -7,7 +7,7 @@ use std::{
 };
 
 use chrono::{DateTime, Utc};
-use serenity::all::{ChannelId, GuildId, MessageId};
+use serenity::all::{GuildId, MessageId};
 use sqlx::{SqliteConnection, SqlitePool};
 use tokio::{
     sync::mpsc,
@@ -39,7 +39,7 @@ const QUEUE_SIZE: usize = 1000;
 ///
 /// # Variants
 ///
-/// - `Insert` - Store a new message sent in the channel or thread `sent_in`.
+/// - `Insert` - Store a new message.
 /// - `Edit` - Update the collected fields of a message.
 /// - `Delete` - Mark messages as deleted.
 /// - `AddReaction` - Count one more of a reaction.
@@ -47,10 +47,7 @@ const QUEUE_SIZE: usize = 1000;
 /// - `ClearReactions` - Remove all reactions with an emoji, or every reaction if it's `None`.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum WriteOp {
-    Insert {
-        row: Box<MessageRow>,
-        sent_in: ChannelId,
-    },
+    Insert(Box<MessageRow>),
     Edit {
         id: MessageId,
         fields: Box<MessageFields>,
@@ -77,24 +74,8 @@ impl WriteOp {
     /// Make this change.
     async fn apply(&self, conn: &mut SqliteConnection) -> sqlx::Result<()> {
         match self {
-            Self::Insert { row, sent_in } => {
+            Self::Insert(row) => {
                 store_message(conn, row, OnDuplicate::Skip).await?;
-                sqlx::query(
-                    "INSERT INTO channel_sync_state
-                        (channel_id, last_logged_message_id, last_synced_at)
-                    VALUES (?, ?, ?)
-                    ON CONFLICT (channel_id) DO UPDATE SET
-                        last_logged_message_id = MAX(
-                            COALESCE(last_logged_message_id, 0),
-                            excluded.last_logged_message_id
-                        ),
-                        last_synced_at = excluded.last_synced_at",
-                )
-                .bind(to_db_id(*sent_in))
-                .bind(to_db_id(row.id))
-                .bind(Utc::now().timestamp_millis())
-                .execute(conn)
-                .await?;
             }
             Self::Edit { id, fields } => {
                 update_message(conn, *id, fields).await?;
@@ -301,7 +282,7 @@ async fn write_batch(pool: &SqlitePool, ops: &[WriteOp]) -> sqlx::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use serenity::all::UserId;
+    use serenity::all::{ChannelId, UserId};
     use tempfile::{TempDir, tempdir};
 
     use super::*;
@@ -317,22 +298,19 @@ mod tests {
     }
 
     fn insert(id: u64) -> WriteOp {
-        WriteOp::Insert {
-            row: Box::new(MessageRow {
-                id: MessageId::new(id),
-                channel_id: ChannelId::new(2),
-                author_id: UserId::new(3),
-                created_at: DateTime::UNIX_EPOCH,
-                kind: 0,
-                is_bot: false,
-                is_webhook: false,
-                fields: MessageFields {
-                    reactions: Some(vec![]),
-                    ..Default::default()
-                },
-            }),
-            sent_in: ChannelId::new(20),
-        }
+        WriteOp::Insert(Box::new(MessageRow {
+            id: MessageId::new(id),
+            channel_id: ChannelId::new(2),
+            author_id: UserId::new(3),
+            created_at: DateTime::UNIX_EPOCH,
+            kind: 0,
+            is_bot: false,
+            is_webhook: false,
+            fields: MessageFields {
+                reactions: Some(vec![]),
+                ..Default::default()
+            },
+        }))
     }
 
     /// Apply changes to a new database, then run a query on it.
@@ -413,21 +391,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sync_state_has_newest_message() {
-        // out of order, and per thread
-        let ops = vec![insert(5), insert(9), insert(7)];
-        let state: Vec<(i64, i64)> = after(
-            ops,
-            "SELECT channel_id, last_logged_message_id FROM channel_sync_state",
-        )
-        .await;
-        assert_eq!(state, [(20, 9)]);
-    }
-
-    #[tokio::test]
     async fn one_bad_change_does_not_lose_the_rest() {
         let mut bad = insert(2);
-        if let WriteOp::Insert { row, .. } = &mut bad {
+        if let WriteOp::Insert(row) = &mut bad {
             let emoji = EmojiCount {
                 emoji: "👍".into(),
                 name: None,
