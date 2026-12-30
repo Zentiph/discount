@@ -4,9 +4,11 @@ use chrono::{DateTime, Utc};
 use serenity::all::{AttachmentId, ChannelId, MessageId, UserId};
 use sqlx::{SqliteConnection, SqlitePool};
 
+use crate::config::guild_config::GuildConfig;
+
 /// A message as stored in a guild's database.
 ///
-/// Optional fields are `None` (or empty) if they're not collected.
+/// Optional fields are `None` if they're not collected.
 ///
 /// # Fields
 ///
@@ -29,9 +31,9 @@ use sqlx::{SqliteConnection, SqlitePool};
 /// - `sticker_count` (`Option<u32>`) - The number of stickers.
 /// - `mention_count` (`Option<u32>`) - The number of mentions.
 /// - `has_link` (`Option<bool>`) - Whether the text contains a link.
-/// - `attachments` (`Vec<AttachmentRow>`) - Metadata of the attachments.
-/// - `reactions` (`Vec<EmojiCount>`) - The reactions on the message.
-/// - `emojis` (`Vec<EmojiCount>`) - The emojis used in the text.
+/// - `attachments` (`Option<Vec<AttachmentRow>>`) - Metadata of the attachments.
+/// - `reactions` (`Option<Vec<EmojiCount>>`) - The reactions on the message.
+/// - `emojis` (`Option<Vec<EmojiCount>>`) - The emojis used in the text.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct MessageRow {
     pub id: MessageId,
@@ -55,9 +57,9 @@ pub struct MessageRow {
     pub mention_count: Option<u32>,
     pub has_link: Option<bool>,
 
-    pub attachments: Vec<AttachmentRow>,
-    pub reactions: Vec<EmojiCount>,
-    pub emojis: Vec<EmojiCount>,
+    pub attachments: Option<Vec<AttachmentRow>>,
+    pub reactions: Option<Vec<EmojiCount>>,
+    pub emojis: Option<Vec<EmojiCount>>,
 }
 
 /// Metadata of an attachment.
@@ -88,36 +90,86 @@ pub struct EmojiCount {
     pub count: u32,
 }
 
-/// Store messages in a single transaction, skipping any already stored.
+/// What to do with a message that's already stored.
+///
+/// # Variants
+///
+/// - `Skip` - Leave the stored message as it is.
+/// - `Update` - Overwrite the fields that are collected now, and keep the stored values of those that aren't.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum OnDuplicate {
+    Skip,
+    Update,
+}
+impl OnDuplicate {
+    /// Get what a guild wants to happen when scanning stored messages again.
+    ///
+    /// # Arguments
+    ///
+    /// - `config` (`&GuildConfig`) - The guild's config.
+    ///
+    /// # Returns
+    ///
+    /// - `Self` - `Update` if `update_on_rescan` is on, otherwise `Skip`.
+    pub fn for_rescan(config: &GuildConfig) -> Self {
+        if config.update_on_rescan {
+            Self::Update
+        } else {
+            Self::Skip
+        }
+    }
+}
+
+/// The result of storing messages.
+///
+/// # Fields
+///
+/// - `inserted` (`usize`) - The number of messages that were new.
+/// - `updated` (`usize`) - The number of already stored messages that were updated.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct StoreCounts {
+    pub inserted: usize,
+    pub updated: usize,
+}
+
+/// Store messages in a single transaction.
 ///
 /// # Arguments
 ///
 /// - `pool` (`&SqlitePool`) - The guild's database.
 /// - `messages` (`&[MessageRow]`) - The messages to store.
+/// - `on_duplicate` (`OnDuplicate`) - What to do with messages that are already stored.
 ///
 /// # Returns
 ///
-/// - `sqlx::Result<usize>` - The number of messages that were new.
+/// - `sqlx::Result<StoreCounts>` - How many messages were inserted and updated.
 ///
 /// # Errors
 ///
 /// * If the database cannot be written to. Nothing is stored in this case.
-pub async fn insert_messages(
+pub async fn store_messages(
     pool: &SqlitePool,
     messages: &[MessageRow],
-) -> sqlx::Result<usize> {
+    on_duplicate: OnDuplicate,
+) -> sqlx::Result<StoreCounts> {
     let mut tx = pool.begin().await?;
-    let mut inserted = 0;
+    let mut counts = StoreCounts::default();
     for message in messages {
         if insert_message(&mut tx, message).await? {
-            inserted += 1;
+            counts.inserted += 1;
+        } else if on_duplicate == OnDuplicate::Update {
+            update_message(&mut tx, message).await?;
+            counts.updated += 1;
+        } else {
+            continue;
         }
+        store_related(&mut tx, message).await?;
     }
     tx.commit().await?;
-    Ok(inserted)
+    Ok(counts)
 }
 
-/// Store one message and its related rows, unless it's already stored.
+/// Insert a message without its related rows, unless it's already stored.
 ///
 /// # Returns
 ///
@@ -126,7 +178,6 @@ async fn insert_message(
     conn: &mut SqliteConnection,
     message: &MessageRow,
 ) -> sqlx::Result<bool> {
-    let id = to_db_id(message.id);
     let result = sqlx::query(
         "INSERT INTO messages (
             id, channel_id, author_id, created_at, kind, is_bot, is_webhook,
@@ -137,7 +188,7 @@ async fn insert_message(
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (id) DO NOTHING",
     )
-    .bind(id)
+    .bind(to_db_id(message.id))
     .bind(to_db_id(message.channel_id))
     .bind(to_db_id(message.author_id))
     .bind(message.created_at.timestamp_millis())
@@ -156,40 +207,99 @@ async fn insert_message(
     .bind(message.sticker_count)
     .bind(message.mention_count)
     .bind(message.has_link)
-    .execute(&mut *conn)
+    .execute(conn)
     .await?;
+    Ok(result.rows_affected() > 0)
+}
 
-    if result.rows_affected() == 0 {
-        return Ok(false);
+/// Update the collected optional fields of a stored message.
+///
+/// The other fields never change after a message is sent.
+async fn update_message(
+    conn: &mut SqliteConnection,
+    message: &MessageRow,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE messages SET
+            thread_id = COALESCE(?, thread_id),
+            reply_to_id = COALESCE(?, reply_to_id),
+            edited_at = COALESCE(?, edited_at),
+            deleted_at = COALESCE(?, deleted_at),
+            content = COALESCE(?, content),
+            char_count = COALESCE(?, char_count),
+            word_count = COALESCE(?, word_count),
+            attachment_count = COALESCE(?, attachment_count),
+            embed_count = COALESCE(?, embed_count),
+            sticker_count = COALESCE(?, sticker_count),
+            mention_count = COALESCE(?, mention_count),
+            has_link = COALESCE(?, has_link)
+        WHERE id = ?",
+    )
+    .bind(message.thread_id.map(to_db_id))
+    .bind(message.reply_to_id.map(to_db_id))
+    .bind(message.edited_at.map(|t| t.timestamp_millis()))
+    .bind(message.deleted_at.map(|t| t.timestamp_millis()))
+    .bind(message.content.as_deref())
+    .bind(message.char_count)
+    .bind(message.word_count)
+    .bind(message.attachment_count)
+    .bind(message.embed_count)
+    .bind(message.sticker_count)
+    .bind(message.mention_count)
+    .bind(message.has_link)
+    .bind(to_db_id(message.id))
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// Store a message's attachments, reactions, and emojis, replacing stored ones.
+///
+/// Those that aren't collected are left as they are.
+async fn store_related(
+    conn: &mut SqliteConnection,
+    message: &MessageRow,
+) -> sqlx::Result<()> {
+    let id = to_db_id(message.id);
+
+    if let Some(attachments) = &message.attachments {
+        sqlx::query("DELETE FROM message_attachments WHERE message_id = ?")
+            .bind(id)
+            .execute(&mut *conn)
+            .await?;
+        for attachment in attachments {
+            sqlx::query(
+                "INSERT INTO message_attachments
+                    (id, message_id, content_type, size)
+                VALUES (?, ?, ?, ?)",
+            )
+            .bind(to_db_id(attachment.id))
+            .bind(id)
+            .bind(attachment.content_type.as_deref())
+            .bind(attachment.size)
+            .execute(&mut *conn)
+            .await?;
+        }
     }
 
-    for attachment in &message.attachments {
-        sqlx::query(
-            "INSERT INTO message_attachments (id, message_id, content_type, size)
-            VALUES (?, ?, ?, ?)",
-        )
-        .bind(to_db_id(attachment.id))
-        .bind(id)
-        .bind(attachment.content_type.as_deref())
-        .bind(attachment.size)
-        .execute(&mut *conn)
-        .await?;
-    }
-
-    for (sql, counts) in [
+    for (delete, insert, counts) in [
         (
+            "DELETE FROM message_reactions WHERE message_id = ?",
             "INSERT INTO message_reactions (message_id, emoji, emoji_name, count)
             VALUES (?, ?, ?, ?)",
             &message.reactions,
         ),
         (
+            "DELETE FROM message_emojis WHERE message_id = ?",
             "INSERT INTO message_emojis (message_id, emoji, emoji_name, count)
             VALUES (?, ?, ?, ?)",
             &message.emojis,
         ),
     ] {
+        let Some(counts) = counts else { continue };
+        sqlx::query(delete).bind(id).execute(&mut *conn).await?;
         for count in counts {
-            sqlx::query(sql)
+            sqlx::query(insert)
                 .bind(id)
                 .bind(&count.emoji)
                 .bind(count.name.as_deref())
@@ -198,7 +308,7 @@ async fn insert_message(
                 .await?;
         }
     }
-    Ok(true)
+    Ok(())
 }
 
 /// Convert a Discord ID to how it's stored, since SQLite integers are signed.
@@ -241,9 +351,9 @@ mod tests {
             sticker_count: None,
             mention_count: None,
             has_link: None,
-            attachments: vec![],
-            reactions: vec![],
-            emojis: vec![],
+            attachments: None,
+            reactions: None,
+            emojis: None,
         }
     }
 
@@ -269,18 +379,60 @@ mod tests {
             sticker_count: Some(9),
             mention_count: Some(10),
             has_link: Some(false),
-            attachments: vec![AttachmentRow {
+            attachments: Some(vec![AttachmentRow {
                 id: AttachmentId::new(id + 1),
                 content_type: Some("image/png".into()),
                 size: 1024,
-            }],
-            reactions: vec![
+            }]),
+            reactions: Some(vec![
                 emoji("👍", None, 2),
                 emoji("175928847299117063", Some("blob"), 1),
-            ],
-            emojis: vec![emoji("👋", None, 1)],
+            ]),
+            emojis: Some(vec![emoji("👋", None, 1)]),
             ..minimal(id)
         }
+    }
+
+    async fn store(pool: &SqlitePool, messages: &[MessageRow]) -> usize {
+        store_messages(pool, messages, OnDuplicate::Skip)
+            .await
+            .unwrap()
+            .inserted
+    }
+
+    async fn update(pool: &SqlitePool, message: MessageRow) {
+        let counts = store_messages(pool, &[message], OnDuplicate::Update)
+            .await
+            .unwrap();
+        let expected = StoreCounts {
+            inserted: 0,
+            updated: 1,
+        };
+        assert_eq!(counts, expected);
+    }
+
+    /// Everything stored about messages, as text.
+    async fn dump(pool: &SqlitePool) -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT json_array(id, channel_id, author_id, created_at, kind,
+                is_bot, is_webhook, thread_id, reply_to_id, edited_at,
+                deleted_at, content, char_count, word_count, attachment_count,
+                embed_count, sticker_count, mention_count, has_link)
+            FROM messages
+            UNION ALL
+            SELECT json_array('a', id, message_id, content_type, size)
+            FROM message_attachments
+            UNION ALL
+            SELECT json_array('r', message_id, emoji, emoji_name, count)
+            FROM message_reactions
+            UNION ALL
+            SELECT json_array('e', message_id, emoji, emoji_name, count)
+            FROM message_emojis
+            ORDER BY 1",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap()
     }
 
     async fn count(pool: &SqlitePool, sql: &'static str) -> i64 {
@@ -291,7 +443,7 @@ mod tests {
     async fn all_fields_are_stored() {
         const ID: u64 = 1234567890123456789;
         let (_dir, pool) = test_db().await;
-        assert_eq!(insert_messages(&pool, &[full(ID)]).await.unwrap(), 1);
+        assert_eq!(store(&pool, &[full(ID)]).await, 1);
 
         let row = sqlx::query("SELECT * FROM messages")
             .fetch_one(&pool)
@@ -351,7 +503,7 @@ mod tests {
     #[tokio::test]
     async fn uncollected_fields_are_null() {
         let (_dir, pool) = test_db().await;
-        insert_messages(&pool, &[minimal(1)]).await.unwrap();
+        store(&pool, &[minimal(1)]).await;
 
         let row = sqlx::query("SELECT * FROM messages")
             .fetch_one(&pool)
@@ -386,9 +538,9 @@ mod tests {
     async fn messages_are_never_stored_twice() {
         let (_dir, pool) = test_db().await;
         let first = [full(100), full(200), full(100)];
-        assert_eq!(insert_messages(&pool, &first).await.unwrap(), 2);
+        assert_eq!(store(&pool, &first).await, 2);
         let second = [full(200), full(300)];
-        assert_eq!(insert_messages(&pool, &second).await.unwrap(), 1);
+        assert_eq!(store(&pool, &second).await, 1);
 
         assert_eq!(count(&pool, "SELECT COUNT(*) FROM messages").await, 3);
         assert_eq!(
@@ -398,13 +550,104 @@ mod tests {
         pool.close().await;
     }
 
+    #[test]
+    fn rescan_follows_guild_config() {
+        for (raw, expected) in [
+            ("", OnDuplicate::Skip),
+            ("update_on_rescan = false", OnDuplicate::Skip),
+            ("update_on_rescan = true", OnDuplicate::Update),
+        ] {
+            let config = toml::from_str(raw).unwrap();
+            assert_eq!(OnDuplicate::for_rescan(&config), expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn skipping_leaves_stored_message_alone() {
+        let (_dir, pool) = test_db().await;
+        store(&pool, &[minimal(100)]).await;
+        let before = dump(&pool).await;
+        assert_eq!(store(&pool, &[full(100)]).await, 0);
+        assert_eq!(dump(&pool).await, before);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn updating_fills_newly_collected_fields() {
+        let (_dir, pool) = test_db().await;
+        let stored = MessageRow {
+            kind: 19,
+            is_bot: true,
+            ..minimal(100)
+        };
+        store(&pool, &[stored]).await;
+        update(&pool, full(100)).await;
+        let updated = dump(&pool).await;
+        pool.close().await;
+
+        let (_dir, pool) = test_db().await;
+        store(&pool, &[full(100)]).await;
+        assert_eq!(updated, dump(&pool).await);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn updating_keeps_fields_no_longer_collected() {
+        let (_dir, pool) = test_db().await;
+        store(&pool, &[full(100)]).await;
+        let before = dump(&pool).await;
+        update(&pool, minimal(100)).await;
+        assert_eq!(dump(&pool).await, before);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn updating_replaces_changed_values() {
+        let (_dir, pool) = test_db().await;
+        store(&pool, &[full(100), full(200)]).await;
+
+        let mut edited = full(100);
+        edited.content = Some("edited".into());
+        edited.reactions.as_mut().unwrap()[0].count = 50;
+        edited.reactions.as_mut().unwrap().pop();
+        edited.emojis = Some(vec![]);
+        update(&pool, edited.clone()).await;
+        let updated = dump(&pool).await;
+        pool.close().await;
+
+        // the other message is untouched
+        let (_dir, pool) = test_db().await;
+        store(&pool, &[edited, full(200)]).await;
+        assert_eq!(updated, dump(&pool).await);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn updating_inserts_new_messages() {
+        let (_dir, pool) = test_db().await;
+        store(&pool, &[full(100)]).await;
+        let counts =
+            store_messages(&pool, &[full(100), full(200)], OnDuplicate::Update)
+                .await
+                .unwrap();
+        let expected = StoreCounts {
+            inserted: 1,
+            updated: 1,
+        };
+        assert_eq!(counts, expected);
+        pool.close().await;
+    }
+
     #[tokio::test]
     async fn failed_batch_stores_nothing() {
         let (_dir, pool) = test_db().await;
         let mut bad = full(200);
         // the same emoji can't be counted twice
-        bad.emojis.push(bad.emojis[0].clone());
-        assert!(insert_messages(&pool, &[full(100), bad]).await.is_err());
+        let emojis = bad.emojis.as_mut().unwrap();
+        emojis.push(emojis[0].clone());
+        let result =
+            store_messages(&pool, &[full(100), bad], OnDuplicate::Skip).await;
+        assert!(result.is_err());
         assert_eq!(count(&pool, "SELECT COUNT(*) FROM messages").await, 0);
         pool.close().await;
     }
@@ -412,7 +655,7 @@ mod tests {
     #[tokio::test]
     async fn deleting_a_message_deletes_related_rows() {
         let (_dir, pool) = test_db().await;
-        insert_messages(&pool, &[full(100)]).await.unwrap();
+        store(&pool, &[full(100)]).await;
         sqlx::query("DELETE FROM messages")
             .execute(&pool)
             .await

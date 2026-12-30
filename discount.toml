@@ -22,6 +22,10 @@ log_level = "Info"
 # Timezone for time range dates/times that have no UTC offset (IANA name)
 timezone = "UTC"
 
+# Whether scanning messages that are already stored updates them (edits,
+# reactions, newly enabled fields) instead of skipping them
+update_on_rescan = false
+
 # Messages are only logged if sent within these ranges (leave out to log any time)
 # start and end can each be left out for no limit
 #   "2026-01-01"                 a whole day in the timezone above

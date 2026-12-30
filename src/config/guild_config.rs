@@ -317,6 +317,7 @@ impl Default for FieldConfig {
 /// - `enabled` (`bool`) - Whether this configuration is enabled.
 /// - `timezone` (`Tz`) - The timezone for `time_ranges` dates and times that have no UTC offset (IANA name, like "America/New_York").
 /// - `time_ranges` (`Vec<TimeRange>`) - The time ranges to log messages in.
+/// - `update_on_rescan` (`bool`) - Whether scanning messages that are already stored updates them, instead of skipping them.
 /// - `filter_mode` (`FilterMode`) - The filter mode.
 /// - `blacklist` (`RuleSet`) - The rules to apply if filter_mode is `FilterMode::Blacklist`.
 /// - `whitelist` (`RuleSet`) - The rules to apply if filter_mode is `FilterMode::Whitelist`.
@@ -332,6 +333,7 @@ pub struct GuildConfig {
 
     pub timezone: Tz,
     pub time_ranges: Vec<TimeRange>,
+    pub update_on_rescan: bool,
 
     pub filter_mode: FilterMode,
     // save separate rulesets for blacklist and whitelist so swapping doesn't
@@ -406,6 +408,7 @@ impl Default for GuildConfig {
     /// * enabled: true
     /// * timezone: UTC
     /// * time_ranges: empty Vec
+    /// * update_on_rescan: false
     /// * filter_mode: Blacklist
     /// * blacklist: empty ruleset
     /// * whitelist: empty ruleset
@@ -421,6 +424,7 @@ impl Default for GuildConfig {
             enabled: true,
             timezone: Tz::UTC,
             time_ranges: Default::default(),
+            update_on_rescan: false,
             filter_mode: FilterMode::Blacklist,
             blacklist: Default::default(),
             whitelist: Default::default(),
@@ -607,6 +611,7 @@ mod tests {
                 )
                 .unwrap(),
             ],
+            update_on_rescan: true,
             filter_mode: FilterMode::Whitelist,
             blacklist: rules(175928847299117063),
             whitelist: rules(1234567890123456789),
