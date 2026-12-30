@@ -37,3 +37,13 @@ update_on_rescan = false
 # name = "2026"
 # start = "2026-01-01"
 # end = "2026-12-31"
+
+# Settings for a single guild, by its ID.
+# Anything left out comes from default_guild_config.
+# Lists are replaced, not combined.
+# [guilds.123456789012345678]
+# timezone = "America/New_York"
+# filter_mode = "Whitelist"
+#
+# [guilds.123456789012345678.whitelist]
+# channels = [234567890123456789]

@@ -84,7 +84,7 @@ fn parse_config() -> anyhow::Result<GlobalConfig> {
         }
     };
 
-    toml::from_str::<GlobalConfig>(&global_cfg_raw).with_context(|| {
+    global_cfg_raw.parse::<GlobalConfig>().with_context(|| {
         format!("Could not parse global config file '{GLOBAL_CFG_FILENAME}'")
     })
 }
@@ -135,9 +135,14 @@ async fn main() -> anyhow::Result<()> {
     )?;
     debug!("Environment: {env:?}"); // safe since token is a SecretString
     debug!("Global config: {global_cfg:?}");
+
+    let now = Utc::now();
     global_cfg
         .default_guild_config
-        .warn_unusable_time_ranges(Utc::now());
+        .warn_unusable_time_ranges("default_guild_config", now);
+    for (id, config) in &global_cfg.guilds {
+        config.warn_unusable_time_ranges(&format!("guilds.{id}"), now);
+    }
 
     let token = env.discord_token.expose_secret();
     if token.is_empty() {
@@ -145,7 +150,7 @@ async fn main() -> anyhow::Result<()> {
         anyhow::bail!("No DISCORD_TOKEN environment variable");
     }
 
-    let db_mgr = DbManager {};
+    let db_mgr = DbManager::new(&global_cfg.data_directory_path);
 
     let state = Arc::new(AppState {
         global_config: global_cfg,
@@ -158,23 +163,24 @@ async fn main() -> anyhow::Result<()> {
             | GatewayIntents::GUILD_MESSAGES
             | GatewayIntents::MESSAGE_CONTENT,
     )
-    .event_handler(Bot { state })
+    .event_handler(Bot {
+        state: Arc::clone(&state),
+    })
     .await
     .with_context(|| "Failed to create client")?;
 
     let shard_manager = Arc::clone(&client.shard_manager);
-    tokio::select! {
+    let result = tokio::select! {
         result = client.start() => {
-            if let Err(e) = result {
-                error!("Client error on start: {e}");
-                return Err(e.into());
-            }
+            result.inspect_err(|e| error!("Client error on start: {e}"))
         }
         () = shutdown_signal() => {
             info!("Shutting down gracefully...");
             shard_manager.shutdown_all().await;
+            Ok(())
         }
-    }
+    };
+    state.db_manager.close_all().await;
 
-    Ok(())
+    Ok(result?)
 }
