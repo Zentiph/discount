@@ -5,8 +5,11 @@ use std::{io::ErrorKind, sync::Arc};
 use anyhow::Context;
 use chrono::Utc;
 use discount::{
-    AppState, bot::Bot, config::global_config::GlobalConfig,
-    db::manager::DbManager, logging,
+    AppState,
+    bot::Bot,
+    config::global_config::GlobalConfig,
+    db::{manager::DbManager, writer::GuildWriters},
+    logging,
 };
 use dotenvy::dotenv;
 use envy::from_env;
@@ -150,10 +153,11 @@ async fn main() -> anyhow::Result<()> {
         anyhow::bail!("No DISCORD_TOKEN environment variable");
     }
 
-    let db_mgr = DbManager::new(&global_cfg.data_directory_path);
+    let db_mgr = Arc::new(DbManager::new(&global_cfg.data_directory_path));
 
     let state = Arc::new(AppState {
         global_config: global_cfg,
+        writers: GuildWriters::new(Arc::clone(&db_mgr)),
         db_manager: db_mgr,
     });
 
@@ -161,6 +165,7 @@ async fn main() -> anyhow::Result<()> {
         token,
         GatewayIntents::GUILDS
             | GatewayIntents::GUILD_MESSAGES
+            | GatewayIntents::GUILD_MESSAGE_REACTIONS
             | GatewayIntents::MESSAGE_CONTENT,
     )
     .event_handler(Bot {
@@ -180,6 +185,7 @@ async fn main() -> anyhow::Result<()> {
             Ok(())
         }
     };
+    state.writers.close_all().await;
     state.db_manager.close_all().await;
 
     Ok(result?)
