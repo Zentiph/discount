@@ -91,6 +91,7 @@ impl fmt::Display for TimeBound {
 /// - `start` (`Option<TimeBound>`) - The start of the span.
 /// - `end` (`Option<TimeBound>`) - The end of the span.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawTimeRange {
     name: String,
     start: Option<TimeBound>,

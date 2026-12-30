@@ -33,7 +33,7 @@ pub enum FilterMode {
 /// - `categories` (`HashSet<ChannelId>`) - A set of category IDs to track.
 /// - `threads` (`HashSet<ChannelId>`) - A set of thread IDs to track.
 #[derive(Serialize, Deserialize, Default, PartialEq, Eq, Debug)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct RuleSet {
     #[serde(with = "id_set")]
     pub users: HashSet<UserId>,
@@ -69,7 +69,7 @@ pub struct RuleSet {
 /// - `ignore_prefixed_messages` (`bool`) - Whether to include prefixed messages (useful for ignoring bot commands, like "!command").
 /// - `minimum_message_length` (`u64`) - The minimum message length necessary to log a message.
 #[derive(Serialize, Deserialize, PartialEq, Eq, Debug)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct FilterConfig {
     pub include_bots: bool,
     pub include_webhooks: bool,
@@ -148,7 +148,7 @@ impl Default for FilterConfig {
 /// - `include_forum_info` (`bool`) - Whether to include information about the forum the message was sent in.
 /// - `include_edited` (`bool`) - Whether to include if the message was edited.
 #[derive(Serialize, Deserialize, PartialEq, Eq, Debug)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct FieldConfig {
     pub include_content: bool,
     pub include_character_count: bool,
