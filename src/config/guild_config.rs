@@ -2,9 +2,10 @@
 
 use std::collections::HashSet;
 
+use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
-use serenity::all::{ChannelId, RoleId, UserId};
+use serenity::all::{ChannelId, RoleId, Timestamp, UserId};
 
 use crate::config::time_range::TimeRange;
 
@@ -64,9 +65,9 @@ pub struct RuleSet {
 /// - `include_stage_channels` (`bool`) - Whether to include stage channel text chats.
 /// - `include_announcement_channels` (`bool`) - Whether to include announcement channels.
 /// - `include_nsfw_channels` (`bool`) - Whether to include NSFW channels.
-/// - `ignore_attachment_only_messages` (`bool`) - Whether to include attachment only messages (bare videos, images, audio).
-/// - `ignore_sticker_only_messages` (`bool`) - Whether to include sticker only messages.
-/// - `ignore_prefixed_messages` (`bool`) - Whether to include prefixed messages (useful for ignoring bot commands, like "!command").
+/// - `ignore_attachment_only_messages` (`bool`) - Whether to ignore attachment only messages (bare videos, images, audio).
+/// - `ignore_sticker_only_messages` (`bool`) - Whether to ignore sticker only messages.
+/// - `ignore_prefixed_messages` (`bool`) - Whether to ignore prefixed messages (useful for ignoring bot commands, like "!command").
 /// - `minimum_message_length` (`u64`) - The minimum message length necessary to log a message.
 #[derive(Serialize, Deserialize, PartialEq, Eq, Debug)]
 #[serde(default, deny_unknown_fields)]
@@ -277,6 +278,18 @@ impl Default for FieldConfig {
     }
 }
 
+/// A configuration of logging settings for a singular guild.
+///
+/// # Fields
+///
+/// - `enabled` (`bool`) - Whether this configuration is enabled.
+/// - `timezone` (`Tz`) - The timezone for `time_ranges` dates and times that have no UTC offset (IANA name, like "America/New_York").
+/// - `time_ranges` (`Vec<TimeRange>`) - The time ranges to log messages in.
+/// - `filter_mode` (`FilterMode`) - The filter mode.
+/// - `blacklist` (`RuleSet`) - The rules to apply if filter_mode is `FilterMode::Blacklist`.
+/// - `whitelist` (`RuleSet`) - The rules to apply if filter_mode is `FilterMode::Whitelist`.
+/// - `filters` (`FilterConfig`) - The filters to apply to potentially-logged messages.
+/// - `fields` (`FieldConfig`) - The fields to store on logged messages.
 #[derive(Serialize, Deserialize, PartialEq, Eq, Debug)]
 #[serde(default, deny_unknown_fields)]
 pub struct GuildConfig {
@@ -294,10 +307,60 @@ pub struct GuildConfig {
     pub filters: FilterConfig,
     pub fields: FieldConfig,
 }
+impl GuildConfig {
+    /// Checks if a Discord timestamp is within any of this guild's time ranges.
+    ///
+    /// Local times are interpreted in the guild's timezone. If the guild has no
+    /// time ranges, every timestamp is accepted.
+    ///
+    /// # Arguments
+    ///
+    /// - `&self` (`GuildConfig`) - The config to check with.
+    /// - `ts` (`Timestamp`) - The `Timestamp` to check.
+    /// - `now` (`DateTime<Utc>`) - The time to resolve relative times with.
+    ///
+    /// # Returns
+    ///
+    /// - `Result<bool, String>` - The result of the check.
+    ///
+    /// # Errors
+    ///
+    /// * If a time range cannot be resolved.
+    pub fn in_time_ranges(
+        &self,
+        ts: Timestamp,
+        now: DateTime<Utc>,
+    ) -> Result<bool, String> {
+        if self.time_ranges.is_empty() {
+            return Ok(true);
+        }
+        for range in &self.time_ranges {
+            if range.contains(ts, now, self.timezone)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
 impl Default for GuildConfig {
+    /// Creates a default `GuildConfig`.
+    ///
+    /// Default fields:
+    /// * enabled: true
+    /// * timezone: UTC
+    /// * time_ranges: empty Vec
+    /// * filter_mode: Blacklist
+    /// * blacklist: empty ruleset
+    /// * whitelist: empty ruleset
+    /// * filters: default FilterConfig
+    /// * fields: default FieldConfig
+    ///
+    /// # Returns
+    ///
+    /// - `Self` - The default for a `GuildConfig`.
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: true,
             timezone: Tz::UTC,
             time_ranges: Default::default(),
             filter_mode: FilterMode::Blacklist,
@@ -364,5 +427,69 @@ mod id_set {
                 Ok(T::from(raw))
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn time_ranges_use_guild_timezone() {
+        let config = |tz: &str| {
+            toml::from_str::<GuildConfig>(&format!(
+                r#"
+                timezone = "{tz}"
+                [[time_ranges]]
+                name = "new year"
+                start = "2026-01-01"
+                end = "2026-01-01"
+                "#
+            ))
+            .unwrap()
+        };
+        let now: DateTime<Utc> = "2026-01-01T02:00:00Z".parse().unwrap();
+
+        assert!(config("UTC").in_time_ranges(now.into(), now).unwrap());
+        // still December 31st in New York
+        assert!(
+            !config("America/New_York")
+                .in_time_ranges(now.into(), now)
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn no_time_ranges_accepts_everything() {
+        let now = Utc::now();
+        assert!(
+            GuildConfig::default()
+                .in_time_ranges(now.into(), now)
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn local_times_survive_toml_round_trip() {
+        let config: GuildConfig = toml::from_str(
+            r#"
+            timezone = "Asia/Tokyo"
+            [[time_ranges]]
+            name = "a"
+            start = "2026-01-01"
+            end = "2026-02-01T09:30"
+            "#,
+        )
+        .unwrap();
+        let saved = toml::to_string(&config).unwrap();
+        assert!(saved.contains("2026-02-01T09:30:00\""));
+        assert_eq!(toml::from_str::<GuildConfig>(&saved).unwrap(), config);
+    }
+
+    #[test]
+    fn unknown_timezone_is_rejected() {
+        assert!(
+            toml::from_str::<GuildConfig>(r#"timezone = "Mars/Base""#).is_err()
+        );
     }
 }
