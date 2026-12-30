@@ -2,6 +2,8 @@
 
 use std::collections::HashSet;
 
+use chrono::{TimeZone, Utc};
+use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 use serenity::all::{ChannelId, RoleId, UserId};
 
@@ -55,18 +57,20 @@ pub struct RuleSet {
 pub struct GuildConfig {
     pub enabled: bool,
 
+    pub timezone: Tz,
     pub time_ranges: Vec<TimeRange>,
+
     pub filter_mode: FilterMode,
     // save separate rulesets for blacklist and whitelist so swapping doesn't
     // lose config options
     pub blacklist: RuleSet,
     pub whitelist: RuleSet,
 }
-
 impl Default for GuildConfig {
     fn default() -> Self {
         Self {
             enabled: false,
+            timezone: Tz::UTC,
             time_ranges: Vec::default(),
             filter_mode: FilterMode::Blacklist,
             blacklist: RuleSet::default(),

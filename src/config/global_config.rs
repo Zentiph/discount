@@ -28,7 +28,6 @@ pub struct GlobalConfig {
     #[serde_as(as = "DisplayFromStr")]
     pub log_level: Level,
 }
-
 impl Default for GlobalConfig {
     fn default() -> Self {
         Self {

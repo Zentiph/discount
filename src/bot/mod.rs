@@ -18,7 +18,6 @@ use crate::AppState;
 pub struct Bot {
     pub state: Arc<AppState>,
 }
-
 #[async_trait]
 impl EventHandler for Bot {
     async fn ready(&self, ctx: Context, ready: Ready) {
