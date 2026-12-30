@@ -2,9 +2,10 @@
 
 use std::{fmt, str::FromStr};
 
-use chrono::{DateTime, Duration, TimeDelta, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use serde_with::{DeserializeFromStr, SerializeDisplay};
+use serenity::all::Timestamp;
 
 type MaybeTime = Option<DateTime<Utc>>;
 
@@ -157,50 +158,6 @@ impl TimeRange {
         })
     }
 
-    /// Parse a `chrono::DateTime` from an input string.
-    ///
-    /// Allows for absolute or relative times.
-    ///
-    /// # Arguments
-    ///
-    /// - `input` (`&str`) - The datetime string to parse.
-    ///
-    /// # Returns
-    ///
-    /// - `Result<DateTime<Utc>, String>` - The result of parsing.
-    ///
-    /// # Errors
-    ///
-    /// * If the datetime string is invalid.
-    fn parse_datetime(input: &str) -> Result<DateTime<Utc>, String> {
-        let trimmed = input.trim();
-
-        if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
-            return Ok(dt.with_timezone(&Utc));
-        }
-
-        let (is_negative, duration_str) =
-            if let Some(rest) = trimmed.strip_prefix('-') {
-                (true, rest)
-            } else if let Some(rest) = trimmed.strip_prefix('+') {
-                (false, rest)
-            } else {
-                (false, trimmed)
-            };
-
-        if let Ok(std_dur) = humantime::parse_duration(duration_str) {
-            let delta =
-                Duration::from_std(std_dur).map_err(|e| e.to_string())?;
-            return Ok(if is_negative {
-                Utc::now() - delta
-            } else {
-                Utc::now() + delta
-            });
-        }
-
-        Err(format!("Unrecognized date or duration: '{input}'"))
-    }
-
     /// Parse a `TimeRange` from datetime strings.
     ///
     /// Allows for absolute or relative times.
@@ -260,6 +217,28 @@ impl TimeRange {
             ));
         }
         Ok((start, end))
+    }
+
+    /// Checks if a discord timestamp is within a this `TimeRange`.
+    ///
+    /// # Arguments
+    ///
+    /// - `&self` (`undefined`) - The `TimeRange` to check.
+    /// - `ts` (`Timestamp`) - The `Timestamp` to check.
+    ///
+    /// # Returns
+    ///
+    /// - `Result<bool, String>` - The result of the check
+    ///
+    /// # Errors
+    ///
+    /// * If this `TimeRange`'s times cannot be resolved.
+    pub fn contains(&self, ts: Timestamp) -> Result<bool, String> {
+        let (start, end) = self.resolve(Utc::now())?;
+        let start = start.unwrap_or(DateTime::<Utc>::MIN_UTC);
+        let end = end.unwrap_or(DateTime::<Utc>::MAX_UTC);
+
+        Ok((start..=end).contains(&*ts))
     }
 }
 impl TryFrom<RawTimeRange> for TimeRange {

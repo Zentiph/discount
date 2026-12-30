@@ -2,7 +2,6 @@
 
 use std::collections::HashSet;
 
-use chrono::{TimeZone, Utc};
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 use serenity::all::{ChannelId, RoleId, UserId};
