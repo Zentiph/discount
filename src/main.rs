@@ -10,6 +10,7 @@ use discount::{
     config::global_config::GlobalConfig,
     db::{manager::DbManager, writer::GuildWriters},
     logging,
+    scan::Scanner,
 };
 use dotenvy::dotenv;
 use envy::from_env;
@@ -159,6 +160,7 @@ async fn main() -> anyhow::Result<()> {
         global_config: global_cfg,
         writers: GuildWriters::new(Arc::clone(&db_mgr)),
         db_manager: db_mgr,
+        scanner: Scanner::default(),
     });
 
     let mut client = Client::builder(
@@ -185,6 +187,7 @@ async fn main() -> anyhow::Result<()> {
             Ok(())
         }
     };
+    state.scanner.stop_all().await;
     state.writers.close_all().await;
     state.db_manager.close_all().await;
 

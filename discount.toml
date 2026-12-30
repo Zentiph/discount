@@ -22,8 +22,9 @@ log_level = "Info"
 # Timezone for time range dates/times that have no UTC offset (IANA name)
 timezone = "UTC"
 
-# Whether scanning messages that are already stored updates them (edits,
-# reactions, newly enabled fields) instead of skipping them
+# History is scanned whenever the bot starts, continuing where it stopped.
+# If this is on, every start scans everything again to update stored messages
+# (edits, reactions, newly enabled fields). This is slow for big servers.
 update_on_rescan = false
 
 # Messages are only logged if sent within these ranges (leave out to log any time)

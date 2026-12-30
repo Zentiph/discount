@@ -119,6 +119,48 @@ pub fn should_log(
         && config.in_time_ranges(message.timestamp, now)?)
 }
 
+/// Check if any message in a location could be logged.
+///
+/// # Arguments
+///
+/// - `location` (`&Location`) - The location.
+/// - `config` (`&GuildConfig`) - The config of the guild it's in.
+///
+/// # Returns
+///
+/// - `bool` - Whether messages there can pass.
+pub fn allows_location(location: &Location, config: &GuildConfig) -> bool {
+    passes_location_filters(location, &config.filters)
+        && passes_location_list(location, config)
+}
+
+/// Check if any thread in a channel could have messages that are logged.
+///
+/// # Arguments
+///
+/// - `channel` (`&Location`) - The location of the channel.
+/// - `config` (`&GuildConfig`) - The config of the guild it's in.
+///
+/// # Returns
+///
+/// - `bool` - Whether it's worth looking for threads there.
+pub fn allows_threads_in(channel: &Location, config: &GuildConfig) -> bool {
+    let has_threads =
+        !matches!(channel.kind, ChannelKind::Voice | ChannelKind::Stage);
+    let any_thread = Location {
+        thread: Some(channel.channel), // only matters that there is one
+        ..channel.clone()
+    };
+    // a thread can be whitelisted without its channel
+    let may_be_listed = passes_location_list(channel, config)
+        || (config.filter_mode == FilterMode::Whitelist
+            && !config.whitelist.threads.is_empty());
+
+    has_threads
+        && passes_location_filters(&any_thread, &config.filters)
+        && may_be_listed
+}
+
 /// Check the filters for who or what sent a message.
 fn passes_author_filters(
     message: &MessageInfo,
@@ -191,21 +233,28 @@ fn passes_content_filters(
 ///   has one of the two kinds of entries, only that kind is checked. An empty
 ///   whitelist allows nothing.
 fn passes_lists(message: &MessageInfo, config: &GuildConfig) -> bool {
-    match config.filter_mode {
-        FilterMode::Blacklist => {
-            !matches_author(message, &config.blacklist)
-                && !matches_location(&message.location, &config.blacklist)
-        }
+    let rules = config.active_list();
+    let author_allowed = match config.filter_mode {
+        FilterMode::Blacklist => !matches_author(message, rules),
         FilterMode::Whitelist => {
-            let rules = &config.whitelist;
+            (rules.users.is_empty() && rules.roles.is_empty())
+                || matches_author(message, rules)
+        }
+    };
+    author_allowed && passes_location_list(&message.location, config)
+}
+
+/// Check a location against the active list. See `passes_lists`.
+fn passes_location_list(location: &Location, config: &GuildConfig) -> bool {
+    let rules = config.active_list();
+    match config.filter_mode {
+        FilterMode::Blacklist => !matches_location(location, rules),
+        FilterMode::Whitelist => {
             let any_author = rules.users.is_empty() && rules.roles.is_empty();
             let any_location = rules.channels.is_empty()
                 && rules.categories.is_empty()
                 && rules.threads.is_empty();
-
-            !(any_author && any_location)
-                && (any_author || matches_author(message, rules))
-                && (any_location || matches_location(&message.location, rules))
+            matches_location(location, rules) || (any_location && !any_author)
         }
     }
 }
@@ -521,6 +570,63 @@ mod tests {
     fn empty_lists() {
         assert!(logs(&message(), &with_list(FilterMode::Blacklist, "")));
         assert!(!logs(&message(), &with_list(FilterMode::Whitelist, "")));
+    }
+
+    #[test]
+    fn channels_worth_scanning() {
+        let thread = message().location;
+        let channel = Location {
+            thread: None,
+            ..thread.clone()
+        };
+        // (mode, rules, channel allowed, threads in it, this thread)
+        for (mode, rules, own, threads, this) in [
+            (FilterMode::Blacklist, "", true, true, true),
+            (FilterMode::Blacklist, "users = [1]", true, true, true),
+            (FilterMode::Blacklist, "channels = [3]", false, false, false),
+            (
+                FilterMode::Blacklist,
+                "categories = [4]",
+                false,
+                false,
+                false,
+            ),
+            (FilterMode::Blacklist, "threads = [5]", true, true, false),
+            (FilterMode::Whitelist, "", false, false, false),
+            (FilterMode::Whitelist, "users = [1]", true, true, true),
+            (FilterMode::Whitelist, "channels = [3]", true, true, true),
+            (
+                FilterMode::Whitelist,
+                "channels = [99]",
+                false,
+                false,
+                false,
+            ),
+            (FilterMode::Whitelist, "threads = [5]", false, true, true),
+        ] {
+            let config = with_list(mode, rules);
+            assert_eq!(allows_location(&channel, &config), own, "{rules}");
+            assert_eq!(
+                allows_threads_in(&channel, &config),
+                threads,
+                "{rules}"
+            );
+            assert_eq!(allows_location(&thread, &config), this, "{rules}");
+        }
+
+        let no_threads = with_filters(|f| f.include_threads = false);
+        assert!(allows_location(&channel, &no_threads));
+        assert!(!allows_threads_in(&channel, &no_threads));
+        let forum = Location {
+            kind: ChannelKind::Forum,
+            ..channel.clone()
+        };
+        assert!(allows_threads_in(&forum, &no_threads));
+        let voice = Location {
+            kind: ChannelKind::Voice,
+            ..channel
+        };
+        assert!(!allows_threads_in(&voice, &GuildConfig::default()));
     }
 
     #[test]
