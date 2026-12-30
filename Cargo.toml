@@ -32,3 +32,6 @@ tracing-appender = "0.2.6"
 dotenvy = "0.15.7"
 envy = "0.4.2"
 secrecy = { version = "0.10.3", features = ["serde"] } # for token storage
+
+[dev-dependencies]
+tempfile = "3.27.0"
