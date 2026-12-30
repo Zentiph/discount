@@ -5,17 +5,21 @@ use std::collections::HashSet;
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use serenity::all::{ChannelId, RoleId, UserId};
-use thiserror::Error;
 
-/// An error that may occur from creating/using `TimeRange`s.
+/// A raw version of a `TimeRange` with no validation.
 ///
-/// # Variants
+/// Used as an intermediate in serde deserialization.
 ///
-/// - `EndBeforeStart(DateTime<Utc>, DateTime<Utc>)` - A specified end date is sooner than a specified start date.
-#[derive(Debug, Error)]
-pub enum TimeRangeError {
-    #[error("End date cannot be sooner than start date (start: {0}; end: {1})")]
-    EndBeforeStart(DateTime<Utc>, DateTime<Utc>),
+/// # Fields
+///
+/// - `name` (`String`) - The name of the time range.
+/// - `start` (`Option<DateTime<Utc>>`) - The start of the span.
+/// - `end` (`Option<DateTime<Utc>>`) - The end of the span.
+#[derive(Deserialize)]
+struct RawTimeRange {
+    name: String,
+    start: Option<DateTime<Utc>>,
+    end: Option<DateTime<Utc>>,
 }
 
 /// A range of time to look for data in.
@@ -26,6 +30,7 @@ pub enum TimeRangeError {
 /// - `start` (`Option<DateTime<Utc>>`) - The start of the span (or `None` for no limit).
 /// - `end` (`Option<DateTime<Utc>>`) - The end of the span (or `None` for no limit).
 #[derive(Serialize, Deserialize, PartialEq, Eq, Debug)]
+#[serde(try_from = "RawTimeRange")]
 pub struct TimeRange {
     name: String,
 
@@ -35,7 +40,6 @@ pub struct TimeRange {
     #[serde(default)]
     end: Option<DateTime<Utc>>,
 }
-
 impl TimeRange {
     /// Create a new `TimeRange`.
     ///
@@ -47,24 +51,32 @@ impl TimeRange {
     ///
     /// # Returns
     ///
-    /// - `Result<Self, TimeRangeError>` - The the result of creating the `TimeRange`.
+    /// - `Result<Self, String>` - The the result of creating the `TimeRange`.
     ///
     /// # Errors
     ///
     /// * If the end date is sooner than the start date.
     fn new(
-        // TODO: make serde go through new()
         name: String,
         start: Option<DateTime<Utc>>,
         end: Option<DateTime<Utc>>,
-    ) -> Result<Self, TimeRangeError> {
+    ) -> Result<Self, String> {
         if let Some(start_time) = start
             && let Some(end_time) = end
             && (end_time - start_time) < TimeDelta::zero()
         {
-            return Err(TimeRangeError::EndBeforeStart(start_time, end_time));
+            return Err(format!(
+                "A time range cannot have its end date before its start date (start: {start_time}, end: {end_time}"
+            ));
         }
         Ok(Self { name, start, end })
+    }
+}
+impl TryFrom<RawTimeRange> for TimeRange {
+    type Error = String;
+
+    fn try_from(value: RawTimeRange) -> Result<Self, Self::Error> {
+        TimeRange::new(value.name, value.start, value.end)
     }
 }
 
