@@ -4,11 +4,16 @@ use std::collections::HashSet;
 
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serenity::all::{ChannelId, RoleId, Timestamp, UserId};
 use tracing::warn;
 
 use crate::config::time_range::TimeRange;
+
+/// The current version of the `GuildConfig` format.
+///
+/// Increase this when a change needs saved configs to be migrated.
+pub const GUILD_CONFIG_VERSION: u32 = 1;
 
 /// A filter mode for guild data.
 ///
@@ -68,8 +73,9 @@ pub struct RuleSet {
 /// - `include_nsfw_channels` (`bool`) - Whether to include NSFW channels.
 /// - `ignore_attachment_only_messages` (`bool`) - Whether to ignore attachment only messages (bare videos, images, audio).
 /// - `ignore_sticker_only_messages` (`bool`) - Whether to ignore sticker only messages.
-/// - `ignore_prefixed_messages` (`bool`) - Whether to ignore prefixed messages (useful for ignoring bot commands, like "!command").
-/// - `minimum_message_length` (`u64`) - The minimum message length necessary to log a message.
+/// - `ignore_prefixed_messages` (`bool`) - Whether to ignore messages starting with any of `prefixes` (useful for ignoring bot commands, like "!command").
+/// - `prefixes` (`Vec<String>`) - The prefixes to look for if `ignore_prefixed_messages` is on.
+/// - `minimum_message_length` (`u64`) - The minimum length in characters for a message with text to be logged.
 #[derive(Serialize, Deserialize, PartialEq, Eq, Debug)]
 #[serde(default, deny_unknown_fields)]
 pub struct FilterConfig {
@@ -86,6 +92,7 @@ pub struct FilterConfig {
     pub ignore_attachment_only_messages: bool,
     pub ignore_sticker_only_messages: bool,
     pub ignore_prefixed_messages: bool,
+    pub prefixes: Vec<String>,
 
     pub minimum_message_length: u64,
 }
@@ -105,6 +112,7 @@ impl Default for FilterConfig {
     /// * ignore_attachment_only_messages: true
     /// * ignore_sticker_only_messages: true
     /// * ignore_prefixed_messages: true
+    /// * prefixes: "!"
     /// * minimum_message_length: 0
     ///
     /// # Returns
@@ -124,6 +132,7 @@ impl Default for FilterConfig {
             ignore_attachment_only_messages: true,
             ignore_sticker_only_messages: true,
             ignore_prefixed_messages: true,
+            prefixes: vec!["!".into()],
             minimum_message_length: 0,
         }
     }
@@ -149,6 +158,9 @@ impl Default for FilterConfig {
 /// - `include_thread_info` (`bool`) - Whether to include information about the thread the message was sent in.
 /// - `include_forum_info` (`bool`) - Whether to include information about the forum the message was sent in.
 /// - `include_edited` (`bool`) - Whether to include if the message was edited.
+/// - `include_deleted` (`bool`) - Whether to include if the message was deleted.
+/// - `include_emojis` (`bool`) - Whether to include the emojis used in the message's text.
+/// - `include_link_presence` (`bool`) - Whether to include if the message contains a link.
 #[derive(Serialize, Deserialize, PartialEq, Eq, Debug)]
 #[serde(default, deny_unknown_fields)]
 pub struct FieldConfig {
@@ -165,6 +177,9 @@ pub struct FieldConfig {
     pub include_thread_info: bool,
     pub include_forum_info: bool,
     pub include_edited: bool,
+    pub include_deleted: bool,
+    pub include_emojis: bool,
+    pub include_link_presence: bool,
 }
 impl FieldConfig {
     /// Creates a minimal `FieldConfig`.
@@ -183,6 +198,9 @@ impl FieldConfig {
     /// * include_thread_info: false
     /// * include_forum_info: false
     /// * include_edited: false
+    /// * include_deleted: false
+    /// * include_emojis: false
+    /// * include_link_presence: false
     ///
     /// # Returns
     ///
@@ -202,6 +220,9 @@ impl FieldConfig {
             include_thread_info: false,
             include_forum_info: false,
             include_edited: false,
+            include_deleted: false,
+            include_emojis: false,
+            include_link_presence: false,
         }
     }
 
@@ -221,6 +242,9 @@ impl FieldConfig {
     /// * include_thread_info: false
     /// * include_forum_info: false
     /// * include_edited: true
+    /// * include_deleted: true
+    /// * include_emojis: false
+    /// * include_link_presence: false
     ///
     /// # Returns
     ///
@@ -240,6 +264,9 @@ impl FieldConfig {
             include_thread_info: false,
             include_forum_info: false,
             include_edited: true,
+            include_deleted: true,
+            include_emojis: false,
+            include_link_presence: false,
         }
     }
 
@@ -263,6 +290,9 @@ impl FieldConfig {
             include_thread_info: true,
             include_forum_info: true,
             include_edited: true,
+            include_deleted: true,
+            include_emojis: true,
+            include_link_presence: true,
         }
     }
 }
@@ -283,6 +313,7 @@ impl Default for FieldConfig {
 ///
 /// # Fields
 ///
+/// - `version` (`u32`) - The version of the config format. Assumed to be the current one if missing.
 /// - `enabled` (`bool`) - Whether this configuration is enabled.
 /// - `timezone` (`Tz`) - The timezone for `time_ranges` dates and times that have no UTC offset (IANA name, like "America/New_York").
 /// - `time_ranges` (`Vec<TimeRange>`) - The time ranges to log messages in.
@@ -294,6 +325,9 @@ impl Default for FieldConfig {
 #[derive(Serialize, Deserialize, PartialEq, Eq, Debug)]
 #[serde(default, deny_unknown_fields)]
 pub struct GuildConfig {
+    #[serde(deserialize_with = "deserialize_version")]
+    pub version: u32,
+
     pub enabled: bool,
 
     pub timezone: Tz,
@@ -368,6 +402,7 @@ impl Default for GuildConfig {
     /// Creates a default `GuildConfig`.
     ///
     /// Default fields:
+    /// * version: GUILD_CONFIG_VERSION
     /// * enabled: true
     /// * timezone: UTC
     /// * time_ranges: empty Vec
@@ -382,6 +417,7 @@ impl Default for GuildConfig {
     /// - `Self` - The default for a `GuildConfig`.
     fn default() -> Self {
         Self {
+            version: GUILD_CONFIG_VERSION,
             enabled: true,
             timezone: Tz::UTC,
             time_ranges: Default::default(),
@@ -392,6 +428,24 @@ impl Default for GuildConfig {
             fields: Default::default(),
         }
     }
+}
+
+/// Deserialize a `GuildConfig` version, rejecting unsupported ones.
+///
+/// # Errors
+///
+/// * If the version is 0 or newer than `GUILD_CONFIG_VERSION`.
+fn deserialize_version<'de, D>(deserializer: D) -> Result<u32, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let version = u32::deserialize(deserializer)?;
+    if !(1..=GUILD_CONFIG_VERSION).contains(&version) {
+        return Err(serde::de::Error::custom(format!(
+            "Unsupported guild config version {version} (newest supported: {GUILD_CONFIG_VERSION})"
+        )));
+    }
+    Ok(version)
 }
 
 /// A serde module for serializing/deserializing Discord IDs between sets of
@@ -455,6 +509,16 @@ mod id_set {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unsupported_versions_are_rejected() {
+        let parse = |version: u32| {
+            toml::from_str::<GuildConfig>(&format!("version = {version}"))
+        };
+        assert!(parse(GUILD_CONFIG_VERSION).is_ok());
+        assert!(parse(0).is_err());
+        assert!(parse(GUILD_CONFIG_VERSION + 1).is_err());
+    }
 
     #[test]
     fn invalid_ids_are_rejected() {
@@ -529,8 +593,9 @@ mod tests {
             categories: HashSet::from([ChannelId::new(base + 4)]),
             threads: HashSet::from([ChannelId::new(base + 5)]),
         };
-        // every value differs from its default
+        // every value except version differs from its default
         let config = GuildConfig {
+            version: GUILD_CONFIG_VERSION,
             enabled: false,
             timezone: Tz::America__New_York,
             time_ranges: vec![
@@ -558,6 +623,7 @@ mod tests {
                 ignore_attachment_only_messages: false,
                 ignore_sticker_only_messages: false,
                 ignore_prefixed_messages: false,
+                prefixes: vec!["?".into(), "pls ".into()],
                 minimum_message_length: 5,
             },
             fields: FieldConfig {
@@ -574,6 +640,9 @@ mod tests {
                 include_thread_info: true,
                 include_forum_info: true,
                 include_edited: false,
+                include_deleted: false,
+                include_emojis: false,
+                include_link_presence: false,
             },
         };
         let saved = toml::to_string(&config).unwrap();

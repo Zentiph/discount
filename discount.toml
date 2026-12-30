@@ -28,6 +28,7 @@ timezone = "UTC"
 #   "2026-01-01T09:30:00"        a date and time in the timezone above
 #   "2026-01-01T09:30:00-05:00"  a date and time with its own UTC offset
 #   "-7d"                        relative to now (negative = in the past)
+#   "now"                        the current time, whenever it is checked (end only)
 # [[default_guild_config.time_ranges]]
 # name = "2026"
 # start = "2026-01-01"

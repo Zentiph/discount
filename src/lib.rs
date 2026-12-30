@@ -3,6 +3,7 @@ use crate::{config::global_config::GlobalConfig, db::manager::DbManager};
 pub mod bot;
 pub mod config;
 pub mod db;
+pub mod filters;
 pub mod logging;
 
 /// The global app state, which can be passed to handlers.

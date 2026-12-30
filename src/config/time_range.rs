@@ -65,7 +65,7 @@ fn local_to_utc(local: NaiveDateTime, tz: Tz, edge: Edge) -> MaybeTime {
 /// - `Absolute(DateTime<Utc>)` - A fixed point in time.
 /// - `LocalDateTime(NaiveDateTime)` - A date and time in the guild's timezone.
 /// - `LocalDate(NaiveDate)` - A whole day in the guild's timezone. Starts at the beginning of the day, or ends at the end of it.
-/// - `Relative(TimeDelta)` - An offset from the current time. Negative means in the past.
+/// - `Relative(TimeDelta)` - An offset from the current time. Negative means in the past, and zero is written as "now".
 #[derive(
     SerializeDisplay, DeserializeFromStr, Clone, Copy, PartialEq, Eq, Debug,
 )]
@@ -136,6 +136,10 @@ impl FromStr for TimeBound {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         let trimmed = s.trim();
 
+        if trimmed.eq_ignore_ascii_case("now") {
+            return Ok(Self::Relative(TimeDelta::zero()));
+        }
+
         if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
             return Ok(Self::Absolute(dt.with_timezone(&Utc)));
         }
@@ -149,13 +153,20 @@ impl FromStr for TimeBound {
             return Ok(Self::LocalDate(date));
         }
 
-        let (is_negative, duration_str) = match trimmed.strip_prefix('-') {
-            Some(rest) => (true, rest),
-            None => (false, trimmed.strip_prefix('+').unwrap_or(trimmed)),
-        };
-
-        let duration = humantime::parse_duration(duration_str)
+        let unsigned = trimmed.trim_start_matches(['-', '+']);
+        let duration = humantime::parse_duration(unsigned)
             .map_err(|_| format!("Unrecognized date or duration: '{s}'"))?;
+        let is_negative = match trimmed.strip_suffix(unsigned) {
+            Some("-") => true,
+            Some("+") => false,
+            // "7d" could mean either direction, so don't guess
+            Some("") => {
+                return Err(format!(
+                    "Duration '{trimmed}' needs a sign: use '-{trimmed}' for the past or '+{trimmed}' for the future"
+                ));
+            }
+            _ => return Err(format!("Unrecognized date or duration: '{s}'")),
+        };
         let delta = TimeDelta::from_std(duration).map_err(|e| e.to_string())?;
 
         Ok(Self::Relative(if is_negative { -delta } else { delta }))
@@ -169,6 +180,7 @@ impl fmt::Display for TimeBound {
                 write!(f, "{}", dt.format("%Y-%m-%dT%H:%M:%S%.f"))
             }
             Self::LocalDate(date) => write!(f, "{}", date.format("%Y-%m-%d")),
+            Self::Relative(delta) if delta.is_zero() => write!(f, "now"),
             Self::Relative(delta) => {
                 let sign = if *delta < TimeDelta::zero() { '-' } else { '+' };
                 let duration = delta.abs().to_std().map_err(|_| fmt::Error)?;
@@ -229,11 +241,22 @@ impl TimeRange {
     /// # Errors
     ///
     /// * If the end date is sooner than the start date.
+    /// * If the start is relative and not in the past.
     fn new(
         name: &str,
         start: Option<TimeBound>,
         end: Option<TimeBound>,
     ) -> Result<Self, String> {
+        // relative times move with the current time, so a start that isn't in
+        // the past would never be reached
+        if let Some(bound @ TimeBound::Relative(delta)) = start
+            && delta >= TimeDelta::zero()
+        {
+            return Err(format!(
+                "Time range '{name}' cannot start at '{bound}', since that moves forward with the current time and would never be reached. To log from now on, use today's date as the start"
+            ));
+        }
+
         let reversed = match (start, end) {
             (Some(TimeBound::Absolute(s)), Some(TimeBound::Absolute(e))) => {
                 e < s
@@ -282,6 +305,7 @@ impl TimeRange {
     ///
     /// * If parsing a datetime string fails.
     /// * If the end time is before the start time.
+    /// * If the start is relative and not in the past.
     pub fn parse(
         name: &str,
         start: Option<&str>,
@@ -536,8 +560,9 @@ mod tests {
     #[test]
     fn out_of_range_relative_time_is_an_error() {
         let now = utc("2026-01-01T00:00:00Z");
-        for s in ["-300000y", "+300000y"] {
-            let range = TimeRange::parse("r", Some(s), None).unwrap();
+        for (start, end) in [(Some("-300000y"), None), (None, Some("+300000y"))]
+        {
+            let range = TimeRange::parse("r", start, end).unwrap();
             assert!(range.resolve(now, UTC).is_err());
             assert!(range.contains(now.into(), now, UTC).is_err());
         }
@@ -573,6 +598,52 @@ mod tests {
         ] {
             let bound: TimeBound = s.parse().unwrap();
             assert_eq!(bound.to_string().parse(), Ok(bound));
+        }
+    }
+
+    #[test]
+    fn now_is_the_current_time() {
+        for s in ["now", "NOW", " now ", "+0s", "-0s"] {
+            let bound: TimeBound = s.parse().unwrap();
+            assert_eq!(bound, TimeBound::Relative(TimeDelta::zero()));
+            assert_eq!(bound.to_string(), "now");
+        }
+
+        let now = utc("2026-06-15T12:00:00Z");
+        let range = TimeRange::parse("r", Some("-7d"), Some("now")).unwrap();
+        assert_eq!(
+            range.resolve(now, New_York),
+            Ok((Some(utc("2026-06-08T12:00:00Z")), Some(now)))
+        );
+    }
+
+    #[test]
+    fn start_that_is_never_reached_is_rejected() {
+        for start in ["now", "+0s", "+7d"] {
+            for end in [None, Some("+30d"), Some("2030-01-01")] {
+                let err = TimeRange::parse("r", Some(start), end).unwrap_err();
+                assert!(err.contains("never be reached"), "{err}");
+            }
+        }
+        assert!(TimeRange::parse("r", Some("-1s"), None).is_ok());
+    }
+
+    #[test]
+    fn durations_need_one_sign() {
+        assert_eq!(
+            "-90d".parse(),
+            Ok(TimeBound::Relative(TimeDelta::days(-90)))
+        );
+        assert_eq!(
+            "+90d".parse(),
+            Ok(TimeBound::Relative(TimeDelta::days(90)))
+        );
+
+        let err = "90d".parse::<TimeBound>().unwrap_err();
+        assert!(err.contains("'-90d'") && err.contains("'+90d'"), "{err}");
+
+        for s in ["--90d", "+-90d", "-", "+"] {
+            assert!(s.parse::<TimeBound>().is_err(), "accepted '{s}'");
         }
     }
 
