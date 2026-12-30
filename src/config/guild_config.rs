@@ -317,6 +317,7 @@ impl Default for FieldConfig {
 /// - `enabled` (`bool`) - Whether this configuration is enabled.
 /// - `timezone` (`Tz`) - The timezone for `time_ranges` dates and times that have no UTC offset (IANA name, like "America/New_York").
 /// - `time_ranges` (`Vec<TimeRange>`) - The time ranges to log messages in.
+/// - `update_on_rescan` (`bool`) - Whether scanning messages that are already stored updates them, instead of skipping them.
 /// - `filter_mode` (`FilterMode`) - The filter mode.
 /// - `blacklist` (`RuleSet`) - The rules to apply if filter_mode is `FilterMode::Blacklist`.
 /// - `whitelist` (`RuleSet`) - The rules to apply if filter_mode is `FilterMode::Whitelist`.
@@ -332,6 +333,7 @@ pub struct GuildConfig {
 
     pub timezone: Tz,
     pub time_ranges: Vec<TimeRange>,
+    pub update_on_rescan: bool,
 
     pub filter_mode: FilterMode,
     // save separate rulesets for blacklist and whitelist so swapping doesn't
@@ -382,17 +384,20 @@ impl GuildConfig {
     /// # Arguments
     ///
     /// - `&self` (`GuildConfig`) - The config to check.
+    /// - `section` (`&str`) - The section of the config file to mention.
     /// - `now` (`DateTime<Utc>`) - The time to resolve relative times with.
-    pub fn warn_unusable_time_ranges(&self, now: DateTime<Utc>) {
+    pub fn warn_unusable_time_ranges(&self, section: &str, now: DateTime<Utc>) {
         for range in &self.time_ranges {
             let name = range.name();
             match range.is_empty(now, self.timezone) {
                 Ok(false) => {}
                 Ok(true) => warn!(
-                    "Time range '{name}' matches nothing: its end is before its start (it may have expired)"
+                    "Time range '{name}' in [{section}] matches nothing: its end is before its start (it may have expired)"
                 ),
                 Err(e) => {
-                    warn!("Time range '{name}' cannot be resolved: {e}");
+                    warn!(
+                        "Time range '{name}' in [{section}] cannot be resolved: {e}"
+                    );
                 }
             }
         }
@@ -406,6 +411,7 @@ impl Default for GuildConfig {
     /// * enabled: true
     /// * timezone: UTC
     /// * time_ranges: empty Vec
+    /// * update_on_rescan: false
     /// * filter_mode: Blacklist
     /// * blacklist: empty ruleset
     /// * whitelist: empty ruleset
@@ -421,6 +427,7 @@ impl Default for GuildConfig {
             enabled: true,
             timezone: Tz::UTC,
             time_ranges: Default::default(),
+            update_on_rescan: false,
             filter_mode: FilterMode::Blacklist,
             blacklist: Default::default(),
             whitelist: Default::default(),
@@ -607,6 +614,7 @@ mod tests {
                 )
                 .unwrap(),
             ],
+            update_on_rescan: true,
             filter_mode: FilterMode::Whitelist,
             blacklist: rules(175928847299117063),
             whitelist: rules(1234567890123456789),

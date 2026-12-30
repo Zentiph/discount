@@ -22,6 +22,10 @@ log_level = "Info"
 # Timezone for time range dates/times that have no UTC offset (IANA name)
 timezone = "UTC"
 
+# Whether scanning messages that are already stored updates them (edits,
+# reactions, newly enabled fields) instead of skipping them
+update_on_rescan = false
+
 # Messages are only logged if sent within these ranges (leave out to log any time)
 # start and end can each be left out for no limit
 #   "2026-01-01"                 a whole day in the timezone above
@@ -33,3 +37,13 @@ timezone = "UTC"
 # name = "2026"
 # start = "2026-01-01"
 # end = "2026-12-31"
+
+# Settings for a single guild, by its ID.
+# Anything left out comes from default_guild_config.
+# Lists are replaced, not combined.
+# [guilds.123456789012345678]
+# timezone = "America/New_York"
+# filter_mode = "Whitelist"
+#
+# [guilds.123456789012345678.whitelist]
+# channels = [234567890123456789]
