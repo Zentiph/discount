@@ -349,12 +349,19 @@ mod id_set {
         let items = Vec::<StringOrU64>::deserialize(deserializer)?;
         items
             .into_iter()
-            .map(|item| match item {
-                StringOrU64::U64(n) => Ok(T::from(n)),
-                StringOrU64::Str(s) => s
-                    .parse::<u64>()
-                    .map(T::from)
-                    .map_err(serde::de::Error::custom),
+            .map(|item| {
+                let raw = match item {
+                    StringOrU64::U64(n) => n,
+                    StringOrU64::Str(s) => {
+                        s.parse().map_err(serde::de::Error::custom)?
+                    }
+                };
+                if raw == 0 {
+                    return Err(serde::de::Error::custom(
+                        "Discord ID cannot be 0",
+                    ));
+                }
+                Ok(T::from(raw))
             })
             .collect()
     }
