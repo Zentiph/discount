@@ -20,6 +20,7 @@ toml = "1.2.3"
 regex = "1.13.2"
 # time
 chrono = "0.4.46"
+humantime = "2.4.0"
 # errors
 anyhow = "1.0.1"
 thiserror = "2.0.27"
