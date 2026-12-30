@@ -73,8 +73,9 @@ pub struct RuleSet {
 /// - `include_nsfw_channels` (`bool`) - Whether to include NSFW channels.
 /// - `ignore_attachment_only_messages` (`bool`) - Whether to ignore attachment only messages (bare videos, images, audio).
 /// - `ignore_sticker_only_messages` (`bool`) - Whether to ignore sticker only messages.
-/// - `ignore_prefixed_messages` (`bool`) - Whether to ignore prefixed messages (useful for ignoring bot commands, like "!command").
-/// - `minimum_message_length` (`u64`) - The minimum message length necessary to log a message.
+/// - `ignore_prefixed_messages` (`bool`) - Whether to ignore messages starting with any of `prefixes` (useful for ignoring bot commands, like "!command").
+/// - `prefixes` (`Vec<String>`) - The prefixes to look for if `ignore_prefixed_messages` is on.
+/// - `minimum_message_length` (`u64`) - The minimum length in characters for a message with text to be logged.
 #[derive(Serialize, Deserialize, PartialEq, Eq, Debug)]
 #[serde(default, deny_unknown_fields)]
 pub struct FilterConfig {
@@ -91,6 +92,7 @@ pub struct FilterConfig {
     pub ignore_attachment_only_messages: bool,
     pub ignore_sticker_only_messages: bool,
     pub ignore_prefixed_messages: bool,
+    pub prefixes: Vec<String>,
 
     pub minimum_message_length: u64,
 }
@@ -110,6 +112,7 @@ impl Default for FilterConfig {
     /// * ignore_attachment_only_messages: true
     /// * ignore_sticker_only_messages: true
     /// * ignore_prefixed_messages: true
+    /// * prefixes: "!"
     /// * minimum_message_length: 0
     ///
     /// # Returns
@@ -129,6 +132,7 @@ impl Default for FilterConfig {
             ignore_attachment_only_messages: true,
             ignore_sticker_only_messages: true,
             ignore_prefixed_messages: true,
+            prefixes: vec!["!".into()],
             minimum_message_length: 0,
         }
     }
@@ -619,6 +623,7 @@ mod tests {
                 ignore_attachment_only_messages: false,
                 ignore_sticker_only_messages: false,
                 ignore_prefixed_messages: false,
+                prefixes: vec!["?".into(), "pls ".into()],
                 minimum_message_length: 5,
             },
             fields: FieldConfig {
