@@ -51,6 +51,43 @@ pub struct RuleSet {
     pub threads: HashSet<ChannelId>,
 }
 
+/// A configuration of how to filter logged messages.
+///
+/// # Fields
+///
+/// - `include_bots` (`bool`) - Whether to include messages from bots.
+/// - `include_webhooks` (`bool`) - Whether to include webhooks.
+/// - `include_system_messages` (`bool`) - Whether to include system messages (joins, boosts, pins).
+/// - `include_threads` (`bool`) - Whether to include threads.
+/// - `include_forum_posts` (`bool`) - Whether to include forum posts.
+/// - `include_voice_channels` (`bool`) - Whether to include voice channel text chats.
+/// - `include_stage_channels` (`bool`) - Whether to include stage channel text chats.
+/// - `include_announcement_channels` (`bool`) - Whether to include announcement channels.
+/// - `include_nsfw_channels` (`bool`) - Whether to include NSFW channels.
+/// - `ignore_attachment_only_messages` (`bool`) - Whether to include attachment only messages (bare videos, images, audio).
+/// - `ignore_sticker_only_messages` (`bool`) - Whether to include sticker only messages.
+/// - `ignore_prefixed_messages` (`bool`) - Whether to include prefixed messages (useful for ignoring bot commands, like "!command").
+/// - `minimum_message_length` (`u64`) - The minimum message length necessary to log a message.
+#[derive(Serialize, Deserialize, Default, PartialEq, Eq, Debug)]
+#[serde(default)]
+pub struct FilterConfig {
+    pub include_bots: bool,
+    pub include_webhooks: bool,
+    pub include_system_messages: bool,
+    pub include_threads: bool,
+    pub include_forum_posts: bool,
+    pub include_voice_channels: bool,
+    pub include_stage_channels: bool,
+    pub include_announcement_channels: bool,
+    pub include_nsfw_channels: bool,
+
+    pub ignore_attachment_only_messages: bool,
+    pub ignore_sticker_only_messages: bool,
+    pub ignore_prefixed_messages: bool,
+
+    pub minimum_message_length: u64,
+}
+
 #[derive(Serialize, Deserialize, PartialEq, Eq, Debug)]
 #[serde(default, deny_unknown_fields)]
 pub struct GuildConfig {
@@ -64,16 +101,19 @@ pub struct GuildConfig {
     // lose config options
     pub blacklist: RuleSet,
     pub whitelist: RuleSet,
+
+    pub filters: FilterConfig,
 }
 impl Default for GuildConfig {
     fn default() -> Self {
         Self {
             enabled: false,
             timezone: Tz::UTC,
-            time_ranges: Vec::default(),
+            time_ranges: Default::default(),
             filter_mode: FilterMode::Blacklist,
-            blacklist: RuleSet::default(),
-            whitelist: RuleSet::default(),
+            blacklist: Default::default(),
+            whitelist: Default::default(),
+            filters: Default::default(),
         }
     }
 }
