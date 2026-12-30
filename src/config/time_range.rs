@@ -149,13 +149,20 @@ impl FromStr for TimeBound {
             return Ok(Self::LocalDate(date));
         }
 
-        let (is_negative, duration_str) = match trimmed.strip_prefix('-') {
-            Some(rest) => (true, rest),
-            None => (false, trimmed.strip_prefix('+').unwrap_or(trimmed)),
-        };
-
-        let duration = humantime::parse_duration(duration_str)
+        let unsigned = trimmed.trim_start_matches(['-', '+']);
+        let duration = humantime::parse_duration(unsigned)
             .map_err(|_| format!("Unrecognized date or duration: '{s}'"))?;
+        let is_negative = match trimmed.strip_suffix(unsigned) {
+            Some("-") => true,
+            Some("+") => false,
+            // "7d" could mean either direction, so don't guess
+            Some("") => {
+                return Err(format!(
+                    "Duration '{trimmed}' needs a sign: use '-{trimmed}' for the past or '+{trimmed}' for the future"
+                ));
+            }
+            _ => return Err(format!("Unrecognized date or duration: '{s}'")),
+        };
         let delta = TimeDelta::from_std(duration).map_err(|e| e.to_string())?;
 
         Ok(Self::Relative(if is_negative { -delta } else { delta }))
@@ -573,6 +580,25 @@ mod tests {
         ] {
             let bound: TimeBound = s.parse().unwrap();
             assert_eq!(bound.to_string().parse(), Ok(bound));
+        }
+    }
+
+    #[test]
+    fn durations_need_one_sign() {
+        assert_eq!(
+            "-90d".parse(),
+            Ok(TimeBound::Relative(TimeDelta::days(-90)))
+        );
+        assert_eq!(
+            "+90d".parse(),
+            Ok(TimeBound::Relative(TimeDelta::days(90)))
+        );
+
+        let err = "90d".parse::<TimeBound>().unwrap_err();
+        assert!(err.contains("'-90d'") && err.contains("'+90d'"), "{err}");
+
+        for s in ["--90d", "+-90d", "-", "+"] {
+            assert!(s.parse::<TimeBound>().is_err(), "accepted '{s}'");
         }
     }
 
