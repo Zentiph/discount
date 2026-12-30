@@ -457,6 +457,130 @@ mod tests {
     use super::*;
 
     #[test]
+    fn invalid_ids_are_rejected() {
+        for id in ["0", r#""0""#, "-1", r#""abc""#] {
+            for key in ["users", "roles", "channels", "categories", "threads"] {
+                let raw = format!("[blacklist]\n{key} = [{id}]");
+                assert!(
+                    toml::from_str::<GuildConfig>(&raw).is_err(),
+                    "accepted {key} = [{id}]"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ids_can_be_integers_or_strings() {
+        const A: u64 = 175928847299117063;
+        const B: u64 = 1234567890123456789;
+        let expected = HashSet::from([UserId::new(A), UserId::new(B)]);
+
+        for ids in [
+            format!("[{A}, {B}]"),
+            format!(r#"["{A}", "{B}"]"#),
+            format!(r#"[{A}, "{B}"]"#),
+        ] {
+            let config: GuildConfig =
+                toml::from_str(&format!("[blacklist]\nusers = {ids}")).unwrap();
+            assert_eq!(config.blacklist.users, expected);
+        }
+    }
+
+    #[test]
+    fn unknown_nested_keys_are_rejected() {
+        for (section, valid) in [
+            ("[blacklist]", "users = [1]"),
+            ("[whitelist]", "users = [1]"),
+            ("[filters]", "include_bots = true"),
+            ("[fields]", "include_content = true"),
+            ("[[time_ranges]]", r#"name = "a""#),
+        ] {
+            let valid = format!("{section}\n{valid}");
+            assert!(toml::from_str::<GuildConfig>(&valid).is_ok(), "{section}");
+
+            let invalid = format!("{valid}\nunknown_key = 1");
+            assert!(
+                toml::from_str::<GuildConfig>(&invalid).is_err(),
+                "accepted unknown key in {section}"
+            );
+        }
+    }
+
+    #[test]
+    fn partial_config_keeps_other_defaults() {
+        let config: GuildConfig =
+            toml::from_str("[filters]\ninclude_bots = true").unwrap();
+        let expected = GuildConfig {
+            filters: FilterConfig {
+                include_bots: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert_eq!(config, expected);
+    }
+
+    #[test]
+    fn full_config_survives_toml_round_trip() {
+        let rules = |base: u64| RuleSet {
+            users: HashSet::from([UserId::new(base), UserId::new(base + 1)]),
+            roles: HashSet::from([RoleId::new(base + 2)]),
+            channels: HashSet::from([ChannelId::new(base + 3)]),
+            categories: HashSet::from([ChannelId::new(base + 4)]),
+            threads: HashSet::from([ChannelId::new(base + 5)]),
+        };
+        // every value differs from its default
+        let config = GuildConfig {
+            enabled: false,
+            timezone: Tz::America__New_York,
+            time_ranges: vec![
+                TimeRange::parse("week", Some("-7d"), None).unwrap(),
+                TimeRange::parse(
+                    "fixed",
+                    Some("2026-01-01"),
+                    Some("2026-02-01T00:00:00Z"),
+                )
+                .unwrap(),
+            ],
+            filter_mode: FilterMode::Whitelist,
+            blacklist: rules(175928847299117063),
+            whitelist: rules(1234567890123456789),
+            filters: FilterConfig {
+                include_bots: true,
+                include_webhooks: true,
+                include_system_messages: true,
+                include_threads: false,
+                include_forum_posts: false,
+                include_voice_channels: false,
+                include_stage_channels: false,
+                include_announcement_channels: false,
+                include_nsfw_channels: false,
+                ignore_attachment_only_messages: false,
+                ignore_sticker_only_messages: false,
+                ignore_prefixed_messages: false,
+                minimum_message_length: 5,
+            },
+            fields: FieldConfig {
+                include_content: true,
+                include_character_count: false,
+                include_word_count: false,
+                include_attachment_count: false,
+                include_attachment_metadata: false,
+                include_embed_count: false,
+                include_sticker_count: false,
+                include_mention_count: false,
+                include_reactions: false,
+                include_reply_to_id: false,
+                include_thread_info: true,
+                include_forum_info: true,
+                include_edited: false,
+            },
+        };
+        let saved = toml::to_string(&config).unwrap();
+        assert_eq!(toml::from_str::<GuildConfig>(&saved).unwrap(), config);
+    }
+
+    #[test]
     fn time_ranges_use_guild_timezone() {
         let config = |tz: &str| {
             toml::from_str::<GuildConfig>(&format!(

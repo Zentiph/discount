@@ -526,6 +526,42 @@ mod tests {
     }
 
     #[test]
+    fn relative_bounds_are_ordered() {
+        let parse = |start, end| TimeRange::parse("r", Some(start), Some(end));
+        assert!(parse("-1d", "-7d").is_err());
+        assert!(parse("-7d", "-1d").is_ok());
+        assert!(parse("-7d", "-7d").is_ok());
+    }
+
+    #[test]
+    fn out_of_range_relative_time_is_an_error() {
+        let now = utc("2026-01-01T00:00:00Z");
+        for s in ["-300000y", "+300000y"] {
+            let range = TimeRange::parse("r", Some(s), None).unwrap();
+            assert!(range.resolve(now, UTC).is_err());
+            assert!(range.contains(now.into(), now, UTC).is_err());
+        }
+    }
+
+    #[test]
+    fn missing_bounds_are_unlimited() {
+        let now = utc("2026-06-01T00:00:00Z");
+        let day = "2026-01-10";
+        // (start, end, contains before, contains after)
+        for (start, end, before, after) in [
+            (Some(day), None, false, true),
+            (None, Some(day), true, false),
+            (None, None, true, true),
+        ] {
+            let range = TimeRange::parse("r", start, end).unwrap();
+            let contains =
+                |ts: &str| range.contains(utc(ts).into(), now, UTC).unwrap();
+            assert_eq!(contains("2016-01-01T00:00:00Z"), before);
+            assert_eq!(contains("2036-01-01T00:00:00Z"), after);
+        }
+    }
+
+    #[test]
     fn bounds_survive_display_round_trip() {
         for s in [
             "2026-01-01",

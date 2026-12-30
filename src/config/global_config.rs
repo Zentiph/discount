@@ -72,11 +72,12 @@ mod tests {
 
     #[test]
     fn unknown_default_config_key_is_rejected() {
-        // let valid = r#"
-        //     [default_guild_config]
-        //     TODO: add when GuildConfig gets fields
-        // "#;
-        // assert!(toml::from_str::<GlobalConfig>(valid).is_ok())
+        let valid = r#"
+            [default_guild_config]
+            enabled = true
+        "#;
+        assert!(toml::from_str::<GlobalConfig>(valid).is_ok());
+
         let invalid = r#"
             [default_guild_config]
             unknown_key = "hi"
