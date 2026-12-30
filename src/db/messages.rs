@@ -8,8 +8,6 @@ use crate::config::guild_config::GuildConfig;
 
 /// A message as stored in a guild's database.
 ///
-/// Optional fields are `None` if they're not collected.
-///
 /// # Fields
 ///
 /// - `id` (`MessageId`) - The message's ID.
@@ -19,6 +17,23 @@ use crate::config::guild_config::GuildConfig;
 /// - `kind` (`u8`) - Discord's numeric message type.
 /// - `is_bot` (`bool`) - Whether the author is a bot.
 /// - `is_webhook` (`bool`) - Whether the author is a webhook.
+/// - `fields` (`MessageFields`) - The optional fields.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct MessageRow {
+    pub id: MessageId,
+    pub channel_id: ChannelId,
+    pub author_id: UserId,
+    pub created_at: DateTime<Utc>,
+    pub kind: u8,
+    pub is_bot: bool,
+    pub is_webhook: bool,
+    pub fields: MessageFields,
+}
+
+/// The optional fields of a message, which are `None` if they're not collected.
+///
+/// # Fields
+///
 /// - `thread_id` (`Option<ChannelId>`) - The thread or forum post, if sent in one.
 /// - `reply_to_id` (`Option<MessageId>`) - The message this replies to.
 /// - `edited_at` (`Option<DateTime<Utc>>`) - When the message was last edited.
@@ -34,16 +49,8 @@ use crate::config::guild_config::GuildConfig;
 /// - `attachments` (`Option<Vec<AttachmentRow>>`) - Metadata of the attachments.
 /// - `reactions` (`Option<Vec<EmojiCount>>`) - The reactions on the message.
 /// - `emojis` (`Option<Vec<EmojiCount>>`) - The emojis used in the text.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct MessageRow {
-    pub id: MessageId,
-    pub channel_id: ChannelId,
-    pub author_id: UserId,
-    pub created_at: DateTime<Utc>,
-    pub kind: u8,
-    pub is_bot: bool,
-    pub is_webhook: bool,
-
+#[derive(Clone, Default, PartialEq, Eq, Debug)]
+pub struct MessageFields {
     pub thread_id: Option<ChannelId>,
     pub reply_to_id: Option<MessageId>,
     pub edited_at: Option<DateTime<Utc>>,
@@ -155,18 +162,39 @@ pub async fn store_messages(
     let mut tx = pool.begin().await?;
     let mut counts = StoreCounts::default();
     for message in messages {
-        if insert_message(&mut tx, message).await? {
-            counts.inserted += 1;
-        } else if on_duplicate == OnDuplicate::Update {
-            update_message(&mut tx, message).await?;
-            counts.updated += 1;
-        } else {
-            continue;
+        match store_message(&mut tx, message, on_duplicate).await? {
+            Stored::Inserted => counts.inserted += 1,
+            Stored::Updated => counts.updated += 1,
+            Stored::Skipped => {}
         }
-        store_related(&mut tx, message).await?;
     }
     tx.commit().await?;
     Ok(counts)
+}
+
+/// What happened to a message that was to be stored.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Stored {
+    Inserted,
+    Updated,
+    Skipped,
+}
+
+/// Store a message and its related rows.
+pub(super) async fn store_message(
+    conn: &mut SqliteConnection,
+    message: &MessageRow,
+    on_duplicate: OnDuplicate,
+) -> sqlx::Result<Stored> {
+    if insert_message(conn, message).await? {
+        store_related(conn, message.id, &message.fields).await?;
+        Ok(Stored::Inserted)
+    } else if on_duplicate == OnDuplicate::Update {
+        update_message(conn, message.id, &message.fields).await?;
+        Ok(Stored::Updated)
+    } else {
+        Ok(Stored::Skipped)
+    }
 }
 
 /// Insert a message without its related rows, unless it's already stored.
@@ -195,31 +223,33 @@ async fn insert_message(
     .bind(message.kind)
     .bind(message.is_bot)
     .bind(message.is_webhook)
-    .bind(message.thread_id.map(to_db_id))
-    .bind(message.reply_to_id.map(to_db_id))
-    .bind(message.edited_at.map(|t| t.timestamp_millis()))
-    .bind(message.deleted_at.map(|t| t.timestamp_millis()))
-    .bind(message.content.as_deref())
-    .bind(message.char_count)
-    .bind(message.word_count)
-    .bind(message.attachment_count)
-    .bind(message.embed_count)
-    .bind(message.sticker_count)
-    .bind(message.mention_count)
-    .bind(message.has_link)
+    .bind(message.fields.thread_id.map(to_db_id))
+    .bind(message.fields.reply_to_id.map(to_db_id))
+    .bind(message.fields.edited_at.map(|t| t.timestamp_millis()))
+    .bind(message.fields.deleted_at.map(|t| t.timestamp_millis()))
+    .bind(message.fields.content.as_deref())
+    .bind(message.fields.char_count)
+    .bind(message.fields.word_count)
+    .bind(message.fields.attachment_count)
+    .bind(message.fields.embed_count)
+    .bind(message.fields.sticker_count)
+    .bind(message.fields.mention_count)
+    .bind(message.fields.has_link)
     .execute(conn)
     .await?;
     Ok(result.rows_affected() > 0)
 }
 
-/// Update the collected optional fields of a stored message.
+/// Update the collected optional fields of a stored fields.
 ///
-/// The other fields never change after a message is sent.
-async fn update_message(
+/// The other fields never change after a message is sent. Does nothing if the
+/// message isn't stored.
+pub(super) async fn update_message(
     conn: &mut SqliteConnection,
-    message: &MessageRow,
+    id: MessageId,
+    fields: &MessageFields,
 ) -> sqlx::Result<()> {
-    sqlx::query(
+    let result = sqlx::query(
         "UPDATE messages SET
             thread_id = COALESCE(?, thread_id),
             reply_to_id = COALESCE(?, reply_to_id),
@@ -235,21 +265,24 @@ async fn update_message(
             has_link = COALESCE(?, has_link)
         WHERE id = ?",
     )
-    .bind(message.thread_id.map(to_db_id))
-    .bind(message.reply_to_id.map(to_db_id))
-    .bind(message.edited_at.map(|t| t.timestamp_millis()))
-    .bind(message.deleted_at.map(|t| t.timestamp_millis()))
-    .bind(message.content.as_deref())
-    .bind(message.char_count)
-    .bind(message.word_count)
-    .bind(message.attachment_count)
-    .bind(message.embed_count)
-    .bind(message.sticker_count)
-    .bind(message.mention_count)
-    .bind(message.has_link)
-    .bind(to_db_id(message.id))
-    .execute(conn)
+    .bind(fields.thread_id.map(to_db_id))
+    .bind(fields.reply_to_id.map(to_db_id))
+    .bind(fields.edited_at.map(|t| t.timestamp_millis()))
+    .bind(fields.deleted_at.map(|t| t.timestamp_millis()))
+    .bind(fields.content.as_deref())
+    .bind(fields.char_count)
+    .bind(fields.word_count)
+    .bind(fields.attachment_count)
+    .bind(fields.embed_count)
+    .bind(fields.sticker_count)
+    .bind(fields.mention_count)
+    .bind(fields.has_link)
+    .bind(to_db_id(id))
+    .execute(&mut *conn)
     .await?;
+    if result.rows_affected() > 0 {
+        store_related(conn, id, fields).await?;
+    }
     Ok(())
 }
 
@@ -258,11 +291,12 @@ async fn update_message(
 /// Those that aren't collected are left as they are.
 async fn store_related(
     conn: &mut SqliteConnection,
-    message: &MessageRow,
+    id: MessageId,
+    fields: &MessageFields,
 ) -> sqlx::Result<()> {
-    let id = to_db_id(message.id);
+    let id = to_db_id(id);
 
-    if let Some(attachments) = &message.attachments {
+    if let Some(attachments) = &fields.attachments {
         sqlx::query("DELETE FROM message_attachments WHERE message_id = ?")
             .bind(id)
             .execute(&mut *conn)
@@ -287,13 +321,13 @@ async fn store_related(
             "DELETE FROM message_reactions WHERE message_id = ?",
             "INSERT INTO message_reactions (message_id, emoji, emoji_name, count)
             VALUES (?, ?, ?, ?)",
-            &message.reactions,
+            &fields.reactions,
         ),
         (
             "DELETE FROM message_emojis WHERE message_id = ?",
             "INSERT INTO message_emojis (message_id, emoji, emoji_name, count)
             VALUES (?, ?, ?, ?)",
-            &message.emojis,
+            &fields.emojis,
         ),
     ] {
         let Some(counts) = counts else { continue };
@@ -312,7 +346,7 @@ async fn store_related(
 }
 
 /// Convert a Discord ID to how it's stored, since SQLite integers are signed.
-fn to_db_id(id: impl Into<u64>) -> i64 {
+pub(super) fn to_db_id(id: impl Into<u64>) -> i64 {
     id.into().cast_signed()
 }
 
@@ -339,21 +373,7 @@ mod tests {
             kind: 0,
             is_bot: false,
             is_webhook: false,
-            thread_id: None,
-            reply_to_id: None,
-            edited_at: None,
-            deleted_at: None,
-            content: None,
-            char_count: None,
-            word_count: None,
-            attachment_count: None,
-            embed_count: None,
-            sticker_count: None,
-            mention_count: None,
-            has_link: None,
-            attachments: None,
-            reactions: None,
-            emojis: None,
+            fields: MessageFields::default(),
         }
     }
 
@@ -367,28 +387,30 @@ mod tests {
         MessageRow {
             kind: 19,
             is_bot: true,
-            thread_id: Some(ChannelId::new(4)),
-            reply_to_id: Some(MessageId::new(5)),
-            edited_at: Some("2026-01-02T00:00:00Z".parse().unwrap()),
-            deleted_at: Some("2026-01-03T00:00:00Z".parse().unwrap()),
-            content: Some("hi 'there'; 👋".into()),
-            char_count: Some(13),
-            word_count: Some(6),
-            attachment_count: Some(7),
-            embed_count: Some(8),
-            sticker_count: Some(9),
-            mention_count: Some(10),
-            has_link: Some(false),
-            attachments: Some(vec![AttachmentRow {
-                id: AttachmentId::new(id + 1),
-                content_type: Some("image/png".into()),
-                size: 1024,
-            }]),
-            reactions: Some(vec![
-                emoji("👍", None, 2),
-                emoji("175928847299117063", Some("blob"), 1),
-            ]),
-            emojis: Some(vec![emoji("👋", None, 1)]),
+            fields: MessageFields {
+                thread_id: Some(ChannelId::new(4)),
+                reply_to_id: Some(MessageId::new(5)),
+                edited_at: Some("2026-01-02T00:00:00Z".parse().unwrap()),
+                deleted_at: Some("2026-01-03T00:00:00Z".parse().unwrap()),
+                content: Some("hi 'there'; 👋".into()),
+                char_count: Some(13),
+                word_count: Some(6),
+                attachment_count: Some(7),
+                embed_count: Some(8),
+                sticker_count: Some(9),
+                mention_count: Some(10),
+                has_link: Some(false),
+                attachments: Some(vec![AttachmentRow {
+                    id: AttachmentId::new(id + 1),
+                    content_type: Some("image/png".into()),
+                    size: 1024,
+                }]),
+                reactions: Some(vec![
+                    emoji("👍", None, 2),
+                    emoji("175928847299117063", Some("blob"), 1),
+                ]),
+                emojis: Some(vec![emoji("👋", None, 1)]),
+            },
             ..minimal(id)
         }
     }
@@ -607,10 +629,10 @@ mod tests {
         store(&pool, &[full(100), full(200)]).await;
 
         let mut edited = full(100);
-        edited.content = Some("edited".into());
-        edited.reactions.as_mut().unwrap()[0].count = 50;
-        edited.reactions.as_mut().unwrap().pop();
-        edited.emojis = Some(vec![]);
+        edited.fields.content = Some("edited".into());
+        edited.fields.reactions.as_mut().unwrap()[0].count = 50;
+        edited.fields.reactions.as_mut().unwrap().pop();
+        edited.fields.emojis = Some(vec![]);
         update(&pool, edited.clone()).await;
         let updated = dump(&pool).await;
         pool.close().await;
@@ -643,7 +665,7 @@ mod tests {
         let (_dir, pool) = test_db().await;
         let mut bad = full(200);
         // the same emoji can't be counted twice
-        let emojis = bad.emojis.as_mut().unwrap();
+        let emojis = bad.fields.emojis.as_mut().unwrap();
         emojis.push(emojis[0].clone());
         let result =
             store_messages(&pool, &[full(100), bad], OnDuplicate::Skip).await;

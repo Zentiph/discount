@@ -1,16 +1,27 @@
 //! Direct Discord API interactions, like events and commands.
 
+pub mod convert;
+
 use std::sync::Arc;
 
+use chrono::Utc;
 use serenity::{
     all::{
-        ActivityData, Context, EventHandler, Guild, Ready, UnavailableGuild,
+        ActivityData, ChannelId, Context, EventHandler, Guild, GuildId,
+        Message, MessageId, MessageUpdateEvent, Reaction, Ready,
+        UnavailableGuild,
     },
     async_trait,
 };
 use tracing::{debug, error, info, warn};
 
-use crate::AppState;
+use crate::{
+    AppState,
+    config::guild_config::GuildConfig,
+    db::{messages::MessageFields, writer::WriteOp},
+    extract::{emoji_key, extract, extract_edit},
+    filters::{Location, should_log},
+};
 
 /// The bot's core.
 ///
@@ -19,6 +30,60 @@ use crate::AppState;
 /// - `state` (`Arc<AppState>`) - The global app state.
 pub struct Bot {
     pub state: Arc<AppState>,
+}
+impl Bot {
+    /// Get a guild's config, unless logging is disabled for it.
+    fn enabled_config(&self, guild: GuildId) -> Option<&GuildConfig> {
+        let config = self.state.global_config.guild_config(guild);
+        config.enabled.then_some(config)
+    }
+
+    /// Find where a channel or thread is in its guild.
+    async fn locate(
+        &self,
+        ctx: &Context,
+        guild: GuildId,
+        channel: ChannelId,
+    ) -> Option<Location> {
+        let cached = ctx.cache.guild(guild).and_then(|guild| {
+            let channel = guild.channels.get(&channel).or_else(|| {
+                guild.threads.iter().find(|thread| thread.id == channel)
+            })?;
+            convert::location(channel, &guild.channels)
+        });
+        if cached.is_some() {
+            return cached;
+        }
+
+        // not every thread is cached
+        let channel = ctx.http.get_channel(channel).await.ok()?.guild()?;
+        let guild = ctx.cache.guild(guild)?;
+        convert::location(&channel, &guild.channels)
+    }
+
+    /// Mark messages as deleted, if the guild wants that.
+    async fn delete(&self, guild: Option<GuildId>, ids: Vec<MessageId>) {
+        if let Some(guild) = guild
+            && let Some(config) = self.enabled_config(guild)
+            && config.fields.include_deleted
+        {
+            let op = WriteOp::Delete {
+                ids,
+                at: Utc::now(),
+            };
+            self.state.writers.send(guild, op).await;
+        }
+    }
+
+    /// Make a change to reactions, if the guild collects them.
+    async fn change_reactions(&self, guild: Option<GuildId>, op: WriteOp) {
+        if let Some(guild) = guild
+            && let Some(config) = self.enabled_config(guild)
+            && config.fields.include_reactions
+        {
+            self.state.writers.send(guild, op).await;
+        }
+    }
 }
 #[async_trait]
 impl EventHandler for Bot {
@@ -42,7 +107,7 @@ impl EventHandler for Bot {
         _is_new: Option<bool>,
     ) {
         let (id, name) = (guild.id, &guild.name);
-        if !self.state.global_config.guild_config(id).enabled {
+        if self.enabled_config(id).is_none() {
             debug!("Skipping guild '{name}' ({id}), since it's disabled");
             return;
         }
@@ -63,16 +128,121 @@ impl EventHandler for Bot {
         // an unavailable guild is only having an outage
         if !incomplete.unavailable {
             let id = incomplete.id;
+            self.state.writers.close(id).await;
             self.state.db_manager.close(id).await;
             info!("Left guild {id}, its database is kept");
         }
     }
 
-    // async fn message(&self, _ctx: Context, msg: Message) {
-    //     if let Err(e) = scraper::ingest(&self.state, &msg).await {
-    //         error!("Failed to ingest message {}: {e:#}", msg.id)
-    //     }
-    // }
+    async fn message(&self, ctx: Context, message: Message) {
+        let Some(guild) = message.guild_id else {
+            return; // a DM
+        };
+        let Some(config) = self.enabled_config(guild) else {
+            return;
+        };
+        let (id, channel) = (message.id, message.channel_id);
+        let Some(location) = self.locate(&ctx, guild, channel).await else {
+            // without it, there's no way to know if logging this is allowed
+            warn!("Skipped message {id}, since channel {channel} is unknown");
+            return;
+        };
+
+        let info = convert::message_info(&message, location);
+        match should_log(&info, config, Utc::now()) {
+            Ok(true) => {
+                let row = extract(&message, &info.location, &config.fields);
+                let op = WriteOp::Insert {
+                    row: Box::new(row),
+                    sent_in: channel,
+                };
+                self.state.writers.send(guild, op).await;
+            }
+            Ok(false) => {}
+            Err(e) => error!("Skipped message {id} in guild {guild}: {e}"),
+        }
+    }
+
+    async fn message_update(
+        &self,
+        _ctx: Context,
+        _old: Option<Message>,
+        _new: Option<Message>,
+        event: MessageUpdateEvent,
+    ) {
+        if let Some(guild) = event.guild_id
+            && let Some(config) = self.enabled_config(guild)
+        {
+            let fields = extract_edit(&event, &config.fields);
+            if fields != MessageFields::default() {
+                let op = WriteOp::Edit {
+                    id: event.id,
+                    fields: Box::new(fields),
+                };
+                self.state.writers.send(guild, op).await;
+            }
+        }
+    }
+
+    async fn message_delete(
+        &self,
+        _ctx: Context,
+        _channel: ChannelId,
+        id: MessageId,
+        guild: Option<GuildId>,
+    ) {
+        self.delete(guild, vec![id]).await;
+    }
+
+    async fn message_delete_bulk(
+        &self,
+        _ctx: Context,
+        _channel: ChannelId,
+        ids: Vec<MessageId>,
+        guild: Option<GuildId>,
+    ) {
+        self.delete(guild, ids).await;
+    }
+
+    async fn reaction_add(&self, _ctx: Context, reaction: Reaction) {
+        let (emoji, name) = emoji_key(&reaction.emoji);
+        let id = reaction.message_id;
+        let op = WriteOp::AddReaction { id, emoji, name };
+        self.change_reactions(reaction.guild_id, op).await;
+    }
+
+    async fn reaction_remove(&self, _ctx: Context, reaction: Reaction) {
+        let (emoji, _) = emoji_key(&reaction.emoji);
+        let id = reaction.message_id;
+        let op = WriteOp::RemoveReaction { id, emoji };
+        self.change_reactions(reaction.guild_id, op).await;
+    }
+
+    async fn reaction_remove_all(
+        &self,
+        ctx: Context,
+        channel: ChannelId,
+        id: MessageId,
+    ) {
+        // this event doesn't come with its guild
+        let guild = ctx.cache.guilds().into_iter().find(|&guild| {
+            ctx.cache.guild(guild).is_some_and(|guild| {
+                guild.channels.contains_key(&channel)
+                    || guild.threads.iter().any(|t| t.id == channel)
+            })
+        });
+        let op = WriteOp::ClearReactions { id, emoji: None };
+        self.change_reactions(guild, op).await;
+    }
+
+    async fn reaction_remove_emoji(&self, _ctx: Context, reaction: Reaction) {
+        let (emoji, _) = emoji_key(&reaction.emoji);
+        let op = WriteOp::ClearReactions {
+            id: reaction.message_id,
+            emoji: Some(emoji),
+        };
+        self.change_reactions(reaction.guild_id, op).await;
+    }
 
     // TODO: eventually add commands such as /find, /top {metric}, etc. using the collected data
 }
