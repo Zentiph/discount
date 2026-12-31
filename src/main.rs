@@ -11,6 +11,7 @@ use discount::{
     db::{manager::DbManager, writer::GuildWriters},
     logging,
     scan::Scanner,
+    wrapped::WrappedLinks,
 };
 use dotenvy::dotenv;
 use envy::from_env;
@@ -18,7 +19,7 @@ use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 use serenity::{Client, all::GatewayIntents};
 use tokio::signal;
-use tracing::{debug, error, info};
+use tracing::{debug, error, info, warn};
 
 // TODO: track other guild data optionally like members and their data
 
@@ -29,9 +30,11 @@ const GLOBAL_CFG_FILENAME: &str = "discount.toml";
 /// # Fields
 ///
 /// - `discord_token` (`SecretString`) - The token of the Discord bot.
+/// - `wrapped_secret` (`Option<SecretString>`) - The secret to make `/wrapped` links with. Only needed along with `site_url`.
 #[derive(Debug, Deserialize)]
 struct Environment {
     discord_token: SecretString,
+    wrapped_secret: Option<SecretString>,
 }
 
 /// Load the environment from .env and environment variables.
@@ -137,7 +140,7 @@ async fn main() -> anyhow::Result<()> {
         global_cfg.log_level,
         global_cfg.log_directory.as_deref(),
     )?;
-    debug!("Environment: {env:?}"); // safe since token is a SecretString
+    debug!("Environment: {env:?}"); // safe since these are SecretStrings
     debug!("Global config: {global_cfg:?}");
 
     let now = Utc::now();
@@ -154,6 +157,23 @@ async fn main() -> anyhow::Result<()> {
         anyhow::bail!("No DISCORD_TOKEN environment variable");
     }
 
+    let secret = env
+        .wrapped_secret
+        .filter(|secret| !secret.expose_secret().is_empty());
+    let wrapped = match (&global_cfg.site_url, secret) {
+        (Some(url), Some(secret)) => Some(
+            WrappedLinks::new(url, secret)
+                .map_err(anyhow::Error::msg)
+                .with_context(|| "Could not set up /wrapped")
+                .inspect_err(|e| error!("{e:#}"))?,
+        ),
+        (Some(_), None) => {
+            warn!("/wrapped is off, since WRAPPED_SECRET isn't set");
+            None
+        }
+        (None, _) => None,
+    };
+
     let db_mgr = Arc::new(DbManager::new(&global_cfg.data_directory_path));
 
     let state = Arc::new(AppState {
@@ -161,6 +181,7 @@ async fn main() -> anyhow::Result<()> {
         writers: GuildWriters::new(Arc::clone(&db_mgr)),
         db_manager: db_mgr,
         scanner: Scanner::default(),
+        wrapped,
     });
 
     let mut client = Client::builder(

@@ -16,6 +16,11 @@ log_directory = "./logs/"
 # Error = Very serious errors
 log_level = "Info"
 
+# The address of your wrapped site, which turns on the /wrapped command.
+# This also needs a WRAPPED_SECRET environment variable: at least 32 random
+# characters, and the same ones that the site is built with.
+# site_url = "https://example.vercel.app"
+
 # The default settings to use for guilds when a
 # per-guild setting is not specified for a guild
 [default_guild_config]

@@ -27,6 +27,7 @@ struct RawGlobalConfig {
     log_directory: Option<PathBuf>,
     #[serde_as(as = "DisplayFromStr")]
     log_level: Level,
+    site_url: Option<String>,
 }
 impl Default for RawGlobalConfig {
     fn default() -> Self {
@@ -37,6 +38,7 @@ impl Default for RawGlobalConfig {
             guilds: BTreeMap::new(),
             log_directory: config.log_directory,
             log_level: config.log_level,
+            site_url: config.site_url,
         }
     }
 }
@@ -52,6 +54,7 @@ impl Default for RawGlobalConfig {
 /// - `guilds` (`HashMap<GuildId, GuildConfig>`) - The configs of guilds with their own settings. Anything they don't set comes from `default_guild_config`.
 /// - `log_directory` (`Option<PathBuf>`) - The directory to write logs in, if any.
 /// - `log_level` (`Level`) - The base log level.
+/// - `site_url` (`Option<String>`) - The address of the site to link to in `/wrapped`, if any.
 #[derive(PartialEq, Eq, Debug)]
 pub struct GlobalConfig {
     pub data_directory_path: PathBuf,
@@ -61,6 +64,8 @@ pub struct GlobalConfig {
 
     pub log_directory: Option<PathBuf>,
     pub log_level: Level,
+
+    pub site_url: Option<String>,
 }
 impl GlobalConfig {
     /// Get the config to use for a guild.
@@ -113,6 +118,7 @@ impl FromStr for GlobalConfig {
             guilds,
             log_directory: raw.log_directory,
             log_level: raw.log_level,
+            site_url: raw.site_url,
         })
     }
 }
@@ -124,6 +130,7 @@ impl Default for GlobalConfig {
             guilds: HashMap::new(),
             log_directory: None,
             log_level: Level::INFO,
+            site_url: None,
         }
     }
 }
