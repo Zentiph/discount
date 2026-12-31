@@ -1,7 +1,7 @@
 //! Storing messages.
 
 use chrono::{DateTime, Utc};
-use serenity::all::{AttachmentId, ChannelId, MessageId, StickerId};
+use serenity::all::{AttachmentId, ChannelId, MessageId, StickerId, UserId};
 use sqlx::{SqliteConnection, SqlitePool};
 
 use crate::{
@@ -240,6 +240,41 @@ pub async fn is_stored(pool: &SqlitePool, id: MessageId) -> sqlx::Result<bool> {
         .bind(to_db_id(id))
         .fetch_one(pool)
         .await
+}
+
+/// Check if a user sent any stored messages in a period of time.
+///
+/// # Arguments
+///
+/// - `pool` (`&SqlitePool`) - The guild's database.
+/// - `author` (`UserId`) - The user.
+/// - `start` (`DateTime<Utc>`) - The start of the period.
+/// - `end` (`DateTime<Utc>`) - The end of the period, which isn't part of it.
+///
+/// # Returns
+///
+/// - `sqlx::Result<bool>` - Whether there are any.
+///
+/// # Errors
+///
+/// * If the database cannot be read.
+pub async fn has_messages(
+    pool: &SqlitePool,
+    author: UserId,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (
+            SELECT 1 FROM messages
+            WHERE author_id = ? AND created_at >= ? AND created_at < ?
+        )",
+    )
+    .bind(to_db_id(author))
+    .bind(start.timestamp_millis())
+    .bind(end.timestamp_millis())
+    .fetch_one(pool)
+    .await
 }
 
 /// What happened to a message that was to be stored.
@@ -493,7 +528,6 @@ pub(super) fn to_db_id(id: impl Into<u64>) -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use serenity::all::UserId;
     use sqlx::Row;
     use tempfile::{TempDir, tempdir};
 

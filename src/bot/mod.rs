@@ -1,5 +1,6 @@
 //! Direct Discord API interactions, like events and commands.
 
+pub mod commands;
 pub mod convert;
 
 use std::sync::Arc;
@@ -8,8 +9,8 @@ use chrono::Utc;
 use serenity::{
     all::{
         ActivityData, ChannelId, Context, EventHandler, Guild, GuildChannel,
-        GuildId, Message, MessageId, MessageUpdateEvent, PartialGuild,
-        Reaction, Ready, UnavailableGuild,
+        GuildId, Interaction, Message, MessageId, MessageUpdateEvent,
+        PartialGuild, Reaction, Ready, UnavailableGuild,
     },
     async_trait,
 };
@@ -128,6 +129,12 @@ impl EventHandler for Bot {
             debug!("Skipping guild '{name}' ({id}), since it's disabled");
             return;
         };
+        if self.state.wrapped.is_some()
+            && let Err(e) =
+                id.create_command(&ctx, commands::wrapped_command()).await
+        {
+            warn!("Failed to add /wrapped to guild '{name}' ({id}): {e}");
+        }
         match self.state.db_manager.get(id).await {
             Ok(_) => {
                 info!("Opened database of guild '{name}' ({id})");
@@ -332,6 +339,18 @@ impl EventHandler for Bot {
             emoji: Some(emoji),
         };
         self.change_reactions(reaction.guild_id, op).await;
+    }
+
+    async fn interaction_create(&self, ctx: Context, interaction: Interaction) {
+        if let Interaction::Command(command) = interaction
+            && command.data.name == commands::WRAPPED
+        {
+            let response =
+                commands::wrapped_response(&self.state, &command).await;
+            if let Err(e) = command.create_response(&ctx, response).await {
+                error!("Failed to respond to /wrapped: {e}");
+            }
+        }
     }
 
     // TODO: eventually add commands such as /find, /top {metric}, etc. using the collected data

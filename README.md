@@ -54,6 +54,7 @@ To be able to run the program successfully, you'll need to:
    * Ensure your bot has the message content privileged gateway intent enabled.
 2. Set up your environment
    * Ensure a `DISCORD_TOKEN` environment variable exists (either through docker/systemd or a .env file) so the backend can log in as your bot.
+   * (OPTIONAL) To use `/wrapped`, set `WRAPPED_SECRET` to at least 32 random characters, and `site_url` in your config. Anyone who has this secret can open everyone's wrapped, so keep it private.
    * Check [.env.example](.env.example) to see what variables should/can be set.
 3. (OPTIONAL) Set up your config
    * The program reads from a `discount.toml` file in the same directory it's ran from. See the existing [discount.toml](discount.toml) in the project root for an example.
